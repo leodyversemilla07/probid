@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, NoReturn, cast
 
 from probid_agent.proxy import execute_plan_steps
 from probid_agent.types import ExecutionPlan, ResponseEnvelope
@@ -207,15 +207,15 @@ def _try_parse_dict(text: str) -> dict[str, Any] | None:
     return None
 
 
-def _raise_empty() -> None:
+def _raise_empty() -> NoReturn:
     raise json.JSONDecodeError("LLM returned empty response", "", 0)
 
 
-def _raise_not_found(raw: str) -> None:
+def _raise_not_found(raw: str) -> NoReturn:
     raise json.JSONDecodeError("no JSON object found in LLM response", raw, 0)
 
 
-def _raise_invalid(msg: str) -> None:
+def _raise_invalid(msg: str) -> NoReturn:
     raise ValueError(f"Invalid LLM plan: {msg}")
 
 

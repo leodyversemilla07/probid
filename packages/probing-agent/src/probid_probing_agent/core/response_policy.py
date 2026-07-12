@@ -1,5 +1,4 @@
-"""Domain response policy for procurement probing outputs.
-"""
+"""Domain response policy for procurement probing outputs."""
 
 from __future__ import annotations
 

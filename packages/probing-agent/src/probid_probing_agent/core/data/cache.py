@@ -1,5 +1,4 @@
-"""SQLite-backed cache for scraped data.
-"""
+"""SQLite-backed cache for scraped data."""
 
 from __future__ import annotations
 

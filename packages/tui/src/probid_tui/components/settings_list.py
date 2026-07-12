@@ -20,7 +20,7 @@ def _desc_style(text: str) -> str:
     return text
 
 
-@dataclass(frozen=True)
+@dataclass
 class SettingItem:
     id: str
     label: str
