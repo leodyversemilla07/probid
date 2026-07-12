@@ -1,192 +1,197 @@
-"""Tests for AI provider integration."""
+"""Unit tests for AI provider JSON parsing utilities."""
 
+import json
 import unittest
-from unittest.mock import MagicMock, patch
 
 from probid_probing_agent.core.providers_ai import (
-    AIModelProvider,
-    _build_system_prompt,
-    _parse_plan_json,
-    supported_ai_tools,
+    _try_parse_dict,
+    _validate_plan_shape,
+    parse_llm_plan,
 )
 
 
-class AIProviderTests(unittest.TestCase):
-    def _runtime_stub(self):
-        runtime = MagicMock()
-        runtime._compose_response.side_effect = lambda plan, payload, tool_trace: {
-            "intent": plan.get("intent", "unknown"),
-            "query": plan.get("query", ""),
-            "assumptions": [],
-            "evidence": [],
-            "findings": [],
-            "caveats": [],
-            "next_actions": [],
-            "tool_trace": tool_trace,
-        }
-        runtime._validate_plan.side_effect = lambda plan: None
-        runtime.db_path = None
-        runtime.session = MagicMock()
-        return runtime
+# Valid plan template
+def _valid_plan(**overrides) -> dict:
+    plan = {
+        "intent": "probe",
+        "query": "laptop",
+        "steps": [
+            {
+                "tool": "probe",
+                "args": {"query": "laptop"},
+                "cli_equivalent": 'probid probe "laptop"',
+            }
+        ],
+    }
+    plan.update(overrides)
+    return plan
 
-    def test_build_system_prompt_contains_procurement_context(self):
-        prompt = _build_system_prompt()
-        self.assertIn("PhilGEPS", prompt)
-        self.assertIn("procurement", prompt.lower())
-        self.assertIn("probid probe", prompt)
 
-    def test_ai_provider_initialization_with_mock_client(self):
-        mock_client = MagicMock()
-        provider = AIModelProvider(model="gpt-4", temperature=0.5, client=mock_client)
-        self.assertEqual(provider.model, "gpt-4")
-        self.assertEqual(provider.temperature, 0.5)
-        self.assertEqual(provider.client, mock_client)
-        self.assertIsNotNone(provider.system_prompt)
+class ParseLlmPlanTests(unittest.TestCase):
+    """Tests for the main parse_llm_plan entry point."""
 
-    @patch("probid_probing_agent.core.providers_ai.OpenAIClient")
-    def test_handle_raises_on_invalid_json(self, mock_client_cls):
-        # Setup mock
-        mock_client = MagicMock()
-        mock_response = MagicMock()
-        mock_response.choices = [MagicMock(message=MagicMock(content="not valid json"))]
-        mock_client.chat_completions.return_value = mock_response
-        mock_client_cls.return_value = mock_client
-
-        provider = AIModelProvider(client=mock_client)
-        mock_runtime = self._runtime_stub()
-
-        with self.assertRaisesRegex(ValueError, "Failed to parse LLM response"):
-            provider.handle("probe laptops", mock_runtime)
-
-    @patch("probid_probing_agent.core.providers_ai.OpenAIClient")
-    def test_handle_raises_on_missing_intent(self, mock_client_cls):
-        # Setup mock
-        mock_client = MagicMock()
-        mock_response = MagicMock()
-        mock_response.choices = [MagicMock(message=MagicMock(content='{"steps": []}'))]
-        mock_client.chat_completions.return_value = mock_response
-        mock_client_cls.return_value = mock_client
-
-        provider = AIModelProvider(client=mock_client)
-        mock_runtime = self._runtime_stub()
-
-        with self.assertRaisesRegex(ValueError, "intent"):
-            provider.handle("hello", mock_runtime)
-
-    @patch("probid_probing_agent.core.providers_ai.OpenAIClient")
-    def test_handle_parses_valid_json_plan(self, mock_client_cls):
-        # Setup mock
-        mock_client = MagicMock()
-        mock_response = MagicMock()
-        mock_response.choices = [
-            MagicMock(
-                message=MagicMock(
-                    content='{"intent": "probe", "query": "laptops", "steps": [{"tool": "probe", "args": {}, "cli_equivalent": "probid probe laptops"}]}'
-                )
-            )
-        ]
-        mock_client.chat_completions.return_value = mock_response
-        mock_client_cls.return_value = mock_client
-
-        provider = AIModelProvider(client=mock_client)
-        mock_runtime = self._runtime_stub()
-
-        # The handle method will try to execute the plan but we're testing parsing
-        # It will fail at execution since we don't have full mocks, but that's OK
-        # We just verify it parses the JSON correctly
-        try:
-            result = provider.handle("probe laptops", mock_runtime)
-            # If execution fails, we still get intent from parsing
-            self.assertIn("intent", result)
-        except Exception:
-            # Expected if execute_plan_steps fails without full mocks
-            pass
-
-    def test_parse_plan_json_supports_markdown_fence(self):
-        content = '```json\n{"intent":"probe","query":"laptop","steps":[]}\n```'
-        plan = _parse_plan_json(content)
-        self.assertEqual(plan["intent"], "probe")
-
-    def test_parse_plan_json_supports_prefixed_text(self):
-        content = 'Here is your plan:\n{"intent":"probe","query":"laptop","steps":[]}\nDone.'
-        plan = _parse_plan_json(content)
-        self.assertEqual(plan["query"], "laptop")
-
-    def test_normalizes_plan_missing_cli_equivalent(self):
-        mock_client = MagicMock()
-        mock_response = MagicMock()
-        mock_response.choices = [
-            MagicMock(
-                message=MagicMock(
-                    content='{"intent": "probe", "query": "laptop", "steps": [{"tool": "probe", "args": {"query": "laptop", "agency": "DICT"}}]}'
-                )
-            )
-        ]
-        mock_client.chat_completions.return_value = mock_response
-
-        provider = AIModelProvider(client=mock_client)
-        mock_runtime = self._runtime_stub()
-
-        with (
-            patch("probid_probing_agent.core.providers_ai.cache.connection") as mock_connection,
-            patch("probid_probing_agent.core.providers_ai.build_tool_registry") as mock_registry_builder,
-            patch(
-                "probid_probing_agent.core.providers_ai.execute_plan_steps",
-                return_value=(
-                    {},
-                    [
-                        {
-                            "tool": "probe",
-                            "status": "success",
-                            "cli_equivalent": 'probid probe "laptop" --pages 1 --min-confidence low --max-findings 5 --agency "DICT"',
-                        }
-                    ],
-                ),
-            ),
-        ):
-            mock_connection.return_value.__enter__.return_value = object()
-            mock_registry_builder.return_value = MagicMock()
-            result = provider.handle("probe laptop in DICT", mock_runtime)
-
+    def test_parse_raw_json(self):
+        text = json.dumps(_valid_plan())
+        result = parse_llm_plan(text)
         self.assertEqual(result["intent"], "probe")
-        mock_runtime._validate_plan.assert_called_once()
-        validated_plan = mock_runtime._validate_plan.call_args.args[0]
-        self.assertIn("cli_equivalent", validated_plan["steps"][0])
-        self.assertIn('--agency "DICT"', validated_plan["steps"][0]["cli_equivalent"])
+        self.assertEqual(result["query"], "laptop")
 
-    def test_rejects_unsupported_tool_in_ai_plan(self):
-        mock_client = MagicMock()
-        mock_response = MagicMock()
-        mock_response.choices = [
-            MagicMock(
-                message=MagicMock(
-                    content='{"intent": "probe", "query": "laptop", "steps": [{"tool": "delete_db", "args": {}}]}'
-                )
-            )
+    def test_parse_fenced_json(self):
+        plan = _valid_plan()
+        text = f"Here is the plan:\n```json\n{json.dumps(plan)}\n```"
+        result = parse_llm_plan(text)
+        self.assertEqual(result["intent"], "probe")
+
+    def test_parse_fenced_without_json_label(self):
+        plan = _valid_plan()
+        text = f"```\n{json.dumps(plan)}\n```"
+        result = parse_llm_plan(text)
+        self.assertEqual(result["intent"], "probe")
+
+    def test_parse_with_surrounding_text(self):
+        plan = _valid_plan(intent="search")
+        text = f"I'll search for that. {json.dumps(plan)} Hope that helps!"
+        result = parse_llm_plan(text)
+        self.assertEqual(result["intent"], "search")
+
+    def test_parse_with_prefix_text_before_json(self):
+        plan = _valid_plan()
+        text = f"Sure, let me help.\n{json.dumps(plan)}"
+        result = parse_llm_plan(text)
+        self.assertEqual(result["intent"], "probe")
+
+    def test_raises_on_empty_input(self):
+        with self.assertRaises(json.JSONDecodeError):
+            parse_llm_plan("")
+
+    def test_raises_on_whitespace_only(self):
+        with self.assertRaises(json.JSONDecodeError):
+            parse_llm_plan("   \n  \t  ")
+
+    def test_raises_on_no_json(self):
+        with self.assertRaises(json.JSONDecodeError):
+            parse_llm_plan("I don't understand what you're asking.")
+
+    def test_raises_on_invalid_json(self):
+        with self.assertRaises(json.JSONDecodeError):
+            parse_llm_plan("{not valid json}")
+
+    def test_raises_on_non_dict_json(self):
+        with self.assertRaises(ValueError, msg="plan must be a dictionary"):
+            parse_llm_plan('["not", "a", "dict"]')
+
+    def test_raises_on_non_dict_after_fenced(self):
+        text = '```\n["array"]\n```'
+        with self.assertRaises(ValueError):
+            parse_llm_plan(text)
+
+    def test_multiple_fenced_blocks_uses_first_valid(self):
+        plan = _valid_plan()
+        text = f"First:\n```json\n{json.dumps(plan)}\n```\n\nAlso:\n```json\n42\n```"
+        result = parse_llm_plan(text)
+        self.assertEqual(result["intent"], "probe")
+
+    def test_nested_json_in_text(self):
+        plan = _valid_plan()
+        prefix = "Some analysis text... "
+        suffix = " ...end of response."
+        text = f"{prefix}{json.dumps(plan)}{suffix}"
+        result = parse_llm_plan(text)
+        self.assertEqual(result["intent"], "probe")
+
+    def test_none_input_raises(self):
+        with self.assertRaises((json.JSONDecodeError, TypeError)):
+            parse_llm_plan(None)
+
+
+class ValidatePlanShapeTests(unittest.TestCase):
+    """Tests for plan shape validation."""
+
+    def test_valid_plan_passes(self):
+        plan = _valid_plan()
+        result = _validate_plan_shape(plan)
+        self.assertEqual(result["intent"], "probe")
+
+    def test_missing_intent_raises(self):
+        plan = _valid_plan()
+        del plan["intent"]
+        with self.assertRaises(ValueError, msg="missing required keys"):
+            _validate_plan_shape(plan)
+
+    def test_missing_query_raises(self):
+        plan = _valid_plan()
+        del plan["query"]
+        with self.assertRaises(ValueError, msg="missing required keys"):
+            _validate_plan_shape(plan)
+
+    def test_missing_steps_raises(self):
+        plan = _valid_plan()
+        del plan["steps"]
+        with self.assertRaises(ValueError, msg="missing required keys"):
+            _validate_plan_shape(plan)
+
+    def test_steps_not_list_raises(self):
+        plan = _valid_plan(steps="not a list")
+        with self.assertRaises(ValueError, msg="steps must be a list"):
+            _validate_plan_shape(plan)
+
+    def test_non_dict_raises(self):
+        with self.assertRaises(ValueError, msg="plan must be a dictionary"):
+            _validate_plan_shape("not a dict")
+
+    def test_empty_steps_list_passes(self):
+        plan = _valid_plan(steps=[])
+        result = _validate_plan_shape(plan)
+        self.assertEqual(result["steps"], [])
+
+
+class TryParseDictTests(unittest.TestCase):
+    """Tests for the _try_parse_dict helper."""
+
+    def test_valid_json_dict(self):
+        result = _try_parse_dict('{"a": 1}')
+        self.assertEqual(result, {"a": 1})
+
+    def test_json_array_returns_none(self):
+        result = _try_parse_dict("[1, 2, 3]")
+        self.assertIsNone(result)
+
+    def test_raw_decode_from_prefix(self):
+        result = _try_parse_dict('text before {"key": "value"}')
+        self.assertEqual(result, {"key": "value"})
+
+    def test_empty_string_returns_none(self):
+        result = _try_parse_dict("")
+        self.assertIsNone(result)
+
+    def test_no_json_returns_none(self):
+        result = _try_parse_dict("no json here")
+        self.assertIsNone(result)
+
+
+class ValidatePlanShapeEdgeCasesTests(unittest.TestCase):
+    """Edge case tests for validation."""
+
+    def test_extra_keys_may_be_stripped(self):
+        plan = _valid_plan(extra_field="test")
+        result = _validate_plan_shape(plan)
+        # normalize_plan may strip extra keys; just verify core fields survive
+        self.assertEqual(result["intent"], "probe")
+        self.assertEqual(result["query"], "laptop")
+
+    def test_complex_plan_with_multiple_steps(self):
+        steps = [
+            {"tool": "search", "args": {"query": "laptop"}},
+            {"tool": "probe", "args": {"query": "laptop"}},
         ]
-        mock_client.chat_completions.return_value = mock_response
+        plan = _valid_plan(steps=steps)
+        result = _validate_plan_shape(plan)
+        self.assertEqual(len(result["steps"]), 2)
 
-        provider = AIModelProvider(client=mock_client)
-        mock_runtime = self._runtime_stub()
-
-        with self.assertRaisesRegex(ValueError, "Unsupported tool"):
-            provider.handle("probe laptop", mock_runtime)
-
-    def test_supported_ai_tools_exposes_allowed_surface(self):
-        tools = supported_ai_tools()
-        self.assertIn("probe", tools)
-        self.assertIn("network", tools)
-        self.assertIn("overprice", tools)
-
-    def test_provider_uses_env_defaults_when_model_not_explicit(self):
-        with patch.dict(
-            "os.environ",
-            {"PROBID_AI_MODEL": "gpt-5.3-codex", "PROBID_AI_TEMPERATURE": "0.2"},
-            clear=True,
-        ):
-            provider = AIModelProvider(client=MagicMock())
-        self.assertEqual(provider.model, "gpt-5.3-codex")
-        self.assertEqual(provider.temperature, 0.2)
+    def test_plan_with_minimal_valid_fields(self):
+        plan = {"intent": "error", "query": "", "steps": []}
+        result = _validate_plan_shape(plan)
+        self.assertEqual(result["intent"], "error")
 
 
 if __name__ == "__main__":

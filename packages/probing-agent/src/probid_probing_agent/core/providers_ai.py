@@ -116,21 +116,9 @@ class AIModelProvider:
 
         llm_content = response.choices[0].message.content
 
-        try:
-            plan = _parse_plan_json(llm_content)
-            if not isinstance(plan, dict):
-                raise ValueError("Plan must be a dictionary")
-            if "intent" not in plan:
-                raise ValueError("Plan must have 'intent' field")
-            if "steps" not in plan:
-                raise ValueError("Plan must have 'steps' field")
-            if not isinstance(plan.get("steps"), list):
-                raise ValueError("Plan 'steps' must be a list")
-            plan = normalize_plan(plan)
-            typed_plan: ExecutionPlan = cast(ExecutionPlan, plan)
-            runtime._validate_plan(typed_plan)
-        except json.JSONDecodeError as exc:
-            raise ValueError(f"Failed to parse LLM response: {exc}") from exc
+        plan = parse_llm_plan(llm_content)
+        typed_plan: ExecutionPlan = cast(ExecutionPlan, plan)
+        runtime._validate_plan(typed_plan)
 
         with cache.connection(db_path=runtime.db_path) as conn:
             registry = build_tool_registry(conn)
@@ -141,7 +129,99 @@ class AIModelProvider:
         return envelope
 
 
+# ---------------------------------------------------------------------------
+# JSON extraction utilities
+# ---------------------------------------------------------------------------
+
 _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.IGNORECASE | re.DOTALL)
+
+_REQUIRED_PLAN_KEYS = {"intent", "query", "steps"}
+
+_DECODER = json.JSONDecoder()
+
+
+def parse_llm_plan(text: str) -> dict[str, Any]:
+    """Extract and validate a plan dict from LLM output.
+
+    Tries three strategies in order:
+      1. Parse the entire text as JSON.
+      2. Extract from fenced code blocks (```json ... ```).
+      3. Scan for the first ``{`` and use ``raw_decode``.
+
+    Raises ``json.JSONDecodeError`` if no valid plan dict is found.
+    """
+    raw = (text or "").strip()
+    if not raw:
+        _raise_empty()
+
+    # Build candidate list: raw text first, then fenced chunks
+    candidates: list[str] = [raw]
+    fenced = _JSON_FENCE_RE.findall(raw)
+    candidates.extend(chunk.strip() for chunk in fenced if chunk.strip())
+
+    for candidate in candidates:
+        plan = _try_parse_dict(candidate)
+        if plan is not None:
+            return _validate_plan_shape(plan)
+
+    _raise_not_found(raw)
+
+
+def _validate_plan_shape(plan: dict[str, Any]) -> dict[str, Any]:
+    """Validate required keys and types, normalizing if possible."""
+    if not isinstance(plan, dict):
+        _raise_invalid("plan must be a dictionary")
+
+    missing = _REQUIRED_PLAN_KEYS - plan.keys()
+    if missing:
+        _raise_invalid(f"plan missing required keys: {', '.join(sorted(missing))}")
+
+    if not isinstance(plan.get("steps"), list):
+        _raise_invalid("plan 'steps' must be a list")
+
+    # Normalize plan through the planner pipeline
+    return normalize_plan(plan)
+
+
+def _try_parse_dict(text: str) -> dict[str, Any] | None:
+    """Attempt to parse a dict from text, trying raw JSON then raw_decode."""
+    # Strategy 1: full parse
+    try:
+        parsed = json.loads(text)
+        if isinstance(parsed, dict):
+            return parsed
+    except json.JSONDecodeError:
+        pass
+
+    # Strategy 2: raw_decode from first '{'
+    for i, ch in enumerate(text):
+        if ch != "{":
+            continue
+        try:
+            parsed, _ = _DECODER.raw_decode(text[i:])
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            continue
+
+    return None
+
+
+def _raise_empty() -> None:
+    raise json.JSONDecodeError("LLM returned empty response", "", 0)
+
+
+def _raise_not_found(raw: str) -> None:
+    raise json.JSONDecodeError("no JSON object found in LLM response", raw, 0)
+
+
+def _raise_invalid(msg: str) -> None:
+    raise ValueError(f"Invalid LLM plan: {msg}")
+
+
+# ---------------------------------------------------------------------------
+# Error response helper
+# ---------------------------------------------------------------------------
 
 
 def _error_response(
@@ -158,34 +238,9 @@ def _error_response(
     return envelope
 
 
-def _parse_plan_json(text: str) -> dict[str, Any]:
-    raw = (text or "").strip()
-    if not raw:
-        raise json.JSONDecodeError("empty response", "", 0)
-
-    candidates: list[str] = [raw]
-    fenced = _JSON_FENCE_RE.findall(raw)
-    candidates.extend(chunk.strip() for chunk in fenced if chunk.strip())
-
-    decoder = json.JSONDecoder()
-    for candidate in candidates:
-        try:
-            parsed = json.loads(candidate)
-            if isinstance(parsed, dict):
-                return parsed
-        except json.JSONDecodeError:
-            pass
-        for i, ch in enumerate(candidate):
-            if ch != "{":
-                continue
-            try:
-                parsed, _ = decoder.raw_decode(candidate[i:])
-                if isinstance(parsed, dict):
-                    return parsed
-            except json.JSONDecodeError:
-                continue
-
-    raise json.JSONDecodeError("no JSON object found", raw, 0)
+# ---------------------------------------------------------------------------
+# Public helpers
+# ---------------------------------------------------------------------------
 
 
 def supported_ai_tools() -> list[str]:
