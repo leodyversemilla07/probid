@@ -1,6 +1,4 @@
 """SQLite-backed cache for scraped data.
-
-TODO: Add unit tests for CRUD functions, edge cases (empty strings, malformed data).
 """
 
 from __future__ import annotations
@@ -49,7 +47,8 @@ def connection(db_path: str | None = None):
 
 def _ensure_tables(conn: sqlite3.Connection) -> None:
     """Create tables if they don't exist."""
-    conn.executescript("""
+    conn.executescript(
+        """
         CREATE TABLE IF NOT EXISTS notices (
             ref_no TEXT PRIMARY KEY,
             title TEXT NOT NULL,
@@ -85,7 +84,8 @@ def _ensure_tables(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_awards_agency ON awards(agency);
         CREATE INDEX IF NOT EXISTS idx_awards_supplier ON awards(supplier);
         CREATE INDEX IF NOT EXISTS idx_awards_date ON awards(award_date);
-    """)
+    """
+    )
     conn.commit()
 
 
