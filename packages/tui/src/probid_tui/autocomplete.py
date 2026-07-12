@@ -35,7 +35,8 @@ class AutocompleteProvider(Protocol):
         text: str,
         cursor_pos: int | None = None,
         force: bool = False,
-    ) -> AutocompleteSuggestions | None: ...
+    ) -> AutocompleteSuggestions | None:
+        ...
 
 
 class CombinedAutocompleteProvider:

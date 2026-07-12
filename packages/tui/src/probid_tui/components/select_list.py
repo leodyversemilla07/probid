@@ -29,13 +29,17 @@ class SelectItem:
     description: str = ""
 
 
+def _identity(x: str) -> str:
+    return x
+
+
 @dataclass(frozen=True)
 class SelectListTheme:
-    selected_prefix: Callable[[str], str] = lambda x: x
-    selected_text: Callable[[str], str] = lambda x: x
-    description: Callable[[str], str] = lambda x: x
-    scroll_info: Callable[[str], str] = lambda x: x
-    no_match: Callable[[str], str] = lambda x: x
+    selected_prefix: Callable[[str], str] = _identity
+    selected_text: Callable[[str], str] = _identity
+    description: Callable[[str], str] = _identity
+    scroll_info: Callable[[str], str] = _identity
+    no_match: Callable[[str], str] = _identity
 
 
 @dataclass(frozen=True)

@@ -9,9 +9,13 @@ from probid_tui.autocomplete import AutocompleteProvider
 from probid_tui.core.editor import Editor as CoreEditor
 
 
+def _identity(s: str) -> str:
+    return s
+
+
 @dataclass(frozen=True)
 class EditorTheme:
-    border_color: Callable[[str], str] = lambda s: s
+    border_color: Callable[[str], str] = _identity
     select_list: object | None = None
 
 

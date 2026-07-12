@@ -38,22 +38,28 @@ class Terminal(ABC):
         self,
         on_input: Callable[[bytes], None] | None = None,
         on_resize: Callable[[], None] | None = None,
-    ) -> None: ...
+    ) -> None:
+        ...
 
     @abstractmethod
-    def stop(self) -> None: ...
+    def stop(self) -> None:
+        ...
 
     @abstractmethod
-    async def drain_input(self, max_ms: int = 1000, idle_ms: int = 50) -> None: ...
+    async def drain_input(self, max_ms: int = 1000, idle_ms: int = 50) -> None:
+        ...
 
     @abstractmethod
-    def write(self, data: str) -> None: ...
+    def write(self, data: str) -> None:
+        ...
 
     @abstractmethod
-    def get_size(self) -> tuple[int, int]: ...  # (cols, rows)
+    def get_size(self) -> tuple[int, int]:
+        ...  # (cols, rows)
 
     @abstractmethod
-    def on_resize(self, callback: Callable[[int, int], None]) -> None: ...
+    def on_resize(self, callback: Callable[[int, int], None]) -> None:
+        ...
 
     def hide_cursor(self) -> None:
         self.write("\x1b[?25l")

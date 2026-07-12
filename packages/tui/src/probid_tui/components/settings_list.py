@@ -8,7 +8,19 @@ from dataclasses import dataclass
 from probid_tui.components.select_list import SelectItem, SelectList, SelectListTheme
 
 
-@dataclass
+def _label_style(text: str, _selected: bool) -> str:
+    return text
+
+
+def _value_style(text: str, _selected: bool) -> str:
+    return text
+
+
+def _desc_style(text: str) -> str:
+    return text
+
+
+@dataclass(frozen=True)
 class SettingItem:
     id: str
     label: str
@@ -19,11 +31,11 @@ class SettingItem:
 
 @dataclass(frozen=True)
 class SettingsListTheme:
-    label: Callable[[str, bool], str] = lambda text, _selected: text
-    value: Callable[[str, bool], str] = lambda text, _selected: text
-    description: Callable[[str], str] = lambda text: text
+    label: Callable[[str, bool], str] = _label_style
+    value: Callable[[str, bool], str] = _value_style
+    description: Callable[[str], str] = _desc_style
     cursor: str = "❯ "
-    hint: Callable[[str], str] = lambda text: text
+    hint: Callable[[str], str] = _desc_style
 
 
 class SettingsList(SelectList):

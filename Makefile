@@ -1,4 +1,4 @@
-.PHONY: test test-contract help run sync lint format check type
+.PHONY: test test-contract help run sync lint format check type ci
 
 PYTHONPATH_MONOREPO=packages/probing-agent/src:packages/agent/src:packages/ai/src:packages/tui/src
 
@@ -29,3 +29,6 @@ help:
 
 run:
 	uv run probid
+
+ci: check test
+	@echo "All CI checks passed."

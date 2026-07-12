@@ -9,9 +9,13 @@ from probid_tui.core.component import Component
 from probid_tui.terminal_image import ImageRenderOptions, render_image
 
 
+def _identity(s: str) -> str:
+    return s
+
+
 @dataclass(frozen=True)
 class ImageTheme:
-    fallback_color: Callable[[str], str] = lambda s: s
+    fallback_color: Callable[[str], str] = _identity
 
 
 @dataclass(frozen=True)

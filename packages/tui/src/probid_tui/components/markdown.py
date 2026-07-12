@@ -8,6 +8,10 @@ from dataclasses import dataclass
 from probid_tui.components.text import Text
 
 
+def _identity(s: str) -> str:
+    return s
+
+
 @dataclass(frozen=True)
 class DefaultTextStyle:
     color: Callable[[str], str] | None = None
@@ -20,20 +24,20 @@ class DefaultTextStyle:
 
 @dataclass(frozen=True)
 class MarkdownTheme:
-    heading: Callable[[str], str] = lambda s: s
-    link: Callable[[str], str] = lambda s: s
-    link_url: Callable[[str], str] = lambda s: s
-    code: Callable[[str], str] = lambda s: s
-    code_block: Callable[[str], str] = lambda s: s
-    code_block_border: Callable[[str], str] = lambda s: s
-    quote: Callable[[str], str] = lambda s: s
-    quote_border: Callable[[str], str] = lambda s: s
-    hr: Callable[[str], str] = lambda s: s
-    list_bullet: Callable[[str], str] = lambda s: s
-    bold: Callable[[str], str] = lambda s: s
-    italic: Callable[[str], str] = lambda s: s
-    strikethrough: Callable[[str], str] = lambda s: s
-    underline: Callable[[str], str] = lambda s: s
+    heading: Callable[[str], str] = _identity
+    link: Callable[[str], str] = _identity
+    link_url: Callable[[str], str] = _identity
+    code: Callable[[str], str] = _identity
+    code_block: Callable[[str], str] = _identity
+    code_block_border: Callable[[str], str] = _identity
+    quote: Callable[[str], str] = _identity
+    quote_border: Callable[[str], str] = _identity
+    hr: Callable[[str], str] = _identity
+    list_bullet: Callable[[str], str] = _identity
+    bold: Callable[[str], str] = _identity
+    italic: Callable[[str], str] = _identity
+    strikethrough: Callable[[str], str] = _identity
+    underline: Callable[[str], str] = _identity
 
 
 class Markdown(Text):
