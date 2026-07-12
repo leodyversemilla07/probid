@@ -1,7 +1,4 @@
-"""Rich-based terminal display for procurement data.
-
-TODO: Add unit tests for display functions to cover formatting edge cases.
-"""
+"""Rich-based terminal display for procurement data."""
 
 from __future__ import annotations
 
