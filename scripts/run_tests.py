@@ -14,8 +14,6 @@ PYTHONPATH_PARTS = [
     str(ROOT / "packages" / "ai" / "src"),
     str(ROOT / "packages" / "tui" / "src"),
     str(ROOT / "packages" / "web-ui" / "src"),
-    str(ROOT / "packages" / "mom" / "src"),
-    str(ROOT / "packages" / "pods" / "src"),
 ]
 
 
@@ -29,7 +27,6 @@ def main() -> int:
         "packages/ai/tests",
         "packages/tui/tests",
         "packages/web-ui/tests",
-
         "packages/probing-agent/tests",
     ]
 

@@ -112,6 +112,15 @@ class PromptIsTests(unittest.TestCase):
     def test_empty_variants(self):
         self.assertFalse(prompt_is("hello"))
 
+    def test_matches_variant_with_trailing_punctuation(self):
+        self.assertTrue(prompt_is("what are the caveats??", "what are the caveats?"))
+
+    def test_matches_variant_with_extra_spacing(self):
+        self.assertTrue(prompt_is("  make   this  a markdown report  ", "make this a markdown report"))
+
+    def test_matches_variant_with_trailing_words(self):
+        self.assertTrue(prompt_is("list prior exports please", "list prior exports"))
+
 
 class BuildExplainResponseTests(unittest.TestCase):
     def test_minimal_response(self):

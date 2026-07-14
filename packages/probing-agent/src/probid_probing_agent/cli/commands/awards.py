@@ -8,6 +8,15 @@ from probid_probing_agent.core.data import cache
 from probid_probing_agent.core.sources import philgeps as geps
 from probid_probing_agent.core.ui import display
 
+_SCRAPE_ERRORS = (geps.PhilgepsScrapeError, OSError, ConnectionError, TimeoutError)
+
+
+def _close_scraper() -> None:
+    try:
+        geps.close()
+    except geps.PhilgepsScrapeError as exc:
+        display.error(f"Scraper cleanup failed: {exc}")
+
 
 def register_award_commands(cli: click.Group) -> None:
     """Register award commands."""
@@ -27,7 +36,7 @@ def register_award_commands(cli: click.Group) -> None:
                     geps_awards = geps.search_awards(agency=agency, max_pages=max(1, pages))
                     for award in geps_awards:
                         cache.upsert_award(conn, award)
-                except Exception as e:
+                except _SCRAPE_ERRORS as e:
                     display.error(f"Scraping failed: {e}")
 
             results = cache.search_awards(
@@ -39,7 +48,4 @@ def register_award_commands(cli: click.Group) -> None:
             display.show_awards(results, agency=agency, supplier=supplier)
 
             if not cache_only:
-                try:
-                    geps.close()
-                except Exception:
-                    pass
+                _close_scraper()

@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from probid_ai.anthropic_client import AnthropicClient
 from probid_ai.client import getenv_or_raise
 from probid_ai.env_api_keys import get_env_api_key
 from probid_ai.openai_client import OpenAIClient
@@ -92,6 +93,28 @@ class ChatRequestTests(unittest.TestCase):
         self.assertEqual(request.model, "gpt-4")
         self.assertEqual(request.temperature, 0.7)
         self.assertFalse(request.stream)
+
+    def test_anthropic_client_preserves_float_temperature(self):
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "sk-test"}, clear=True):
+            client = AnthropicClient()
+
+        captured = {}
+
+        class _FakeHttp:
+            def request(self, _url, _method, body=None, headers=None):
+                captured["body"] = body
+                return type("Resp", (), {"status": 200})(), b'{"id":"1","model":"x","content":[]}'
+
+        request = ChatCompletionRequest(
+            model="claude-sonnet-4-5",
+            messages=[Message(role="user", content="hi")],
+            temperature=0.25,
+        )
+
+        with patch("probid_ai.anthropic_client.httplib2.Http", return_value=_FakeHttp()):
+            client.chat_completions(request)
+
+        self.assertIn('"temperature": 0.25', captured["body"])
 
 
 if __name__ == "__main__":

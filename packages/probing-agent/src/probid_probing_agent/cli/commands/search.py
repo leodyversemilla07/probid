@@ -13,6 +13,15 @@ from probid_probing_agent.core.data import cache
 from probid_probing_agent.core.sources import philgeps as geps
 from probid_probing_agent.core.ui import display
 
+_SCRAPE_ERRORS = (geps.PhilgepsScrapeError, OSError, ConnectionError, TimeoutError)
+
+
+def _close_scraper() -> None:
+    try:
+        geps.close()
+    except geps.PhilgepsScrapeError as exc:
+        display.error(f"Scraper cleanup failed: {exc}")
+
 
 def register_search_commands(cli: click.Group) -> None:
     """Register search and detail commands."""
@@ -40,12 +49,12 @@ def register_search_commands(cli: click.Group) -> None:
             display.info(f'Searching PhilGEPS for "{query}"...')
             try:
                 results = geps.search(query, max_pages=pages_count)
-            except Exception as e:
+            except _SCRAPE_ERRORS as e:
                 display.error(f"Scraping failed: {e}")
                 display.info("Falling back to local cache...")
                 results = cache.search_notices(conn, query=query, agency=agency)
                 display.show_notices(results, query)
-                geps.close()
+                _close_scraper()
                 return
 
             for result in results:
@@ -72,10 +81,10 @@ def register_search_commands(cli: click.Group) -> None:
                             merged["documents"] = detail_result.get("documents", result.get("documents", []))
                             cache.upsert_notice(conn, merged)
                             display.show_notice_detail(merged)
-                        except Exception as e:
+                        except _SCRAPE_ERRORS as e:
                             display.error(f"Detail fetch failed for {result['ref_no']}: {e}")
 
-            geps.close()
+            _close_scraper()
 
     @cli.command()
     @click.argument("query")
@@ -118,7 +127,7 @@ def register_search_commands(cli: click.Group) -> None:
                     notices = geps.search(query, max_pages=pages_count)
                     for notice in notices:
                         cache.upsert_notice(conn, notice)
-                except Exception as e:
+                except _SCRAPE_ERRORS as e:
                     display.error(f"Live notice fetch failed: {e}")
                     display.info("Continuing with local cache for notices...")
 
@@ -127,11 +136,11 @@ def register_search_commands(cli: click.Group) -> None:
                     awards = geps.search_awards(agency=agency, max_pages=pages_count)
                     for award in awards:
                         cache.upsert_award(conn, award)
-                except Exception as e:
+                except _SCRAPE_ERRORS as e:
                     display.error(f"Live awards fetch failed: {e}")
                     display.info("Continuing with local cache for awards...")
                 finally:
-                    geps.close()
+                    _close_scraper()
 
             result = analysis.analyze_probe_findings(
                 conn,
@@ -180,10 +189,10 @@ def register_search_commands(cli: click.Group) -> None:
                 detail_data = geps.get_notice_detail(ref_id)
                 cache.upsert_notice(conn, detail_data)
                 display.show_notice_detail(detail_data)
-            except Exception as e:
+            except _SCRAPE_ERRORS as e:
                 display.error(f"Failed to fetch: {e}")
 
-            geps.close()
+            _close_scraper()
 
     @cli.command()
     @click.option("--pages", "-p", default=1, help="Agency result pages to fetch")
@@ -227,7 +236,7 @@ def register_search_commands(cli: click.Group) -> None:
                 display.show_agencies_list(agency_list[:100])
             else:
                 display.show_agencies_list(agency_list)
-        except Exception as e:
+        except _SCRAPE_ERRORS as e:
             display.error(f"Failed to fetch agencies: {e}")
         finally:
-            geps.close()
+            _close_scraper()

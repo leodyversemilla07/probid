@@ -16,6 +16,11 @@ from urllib.parse import urljoin
 
 logger = logging.getLogger(__name__)
 
+try:
+    from playwright.sync_api import Error as PlaywrightError
+except ImportError:  # pragma: no cover - optional dependency
+    PlaywrightError = RuntimeError
+
 BASE_URL = "https://notices.philgeps.gov.ph/GEPSNONPILOT"
 SEARCH_URL = f"{BASE_URL}/Tender/SplashOpenOpportunitiesUI.aspx?ClickFrom=OpenOpp&menuIndex=3"
 AWARDS_URL = f"{BASE_URL}/Tender/RecentAwardNoticeUI.aspx?menuIndex=3"
@@ -29,6 +34,24 @@ _last_request_time = 0.0
 _browser = None
 _context = None
 _pw = None
+
+_RETRYABLE_EXCEPTIONS: tuple[type[Exception], ...] = (
+    PlaywrightError,
+    RuntimeError,
+    OSError,
+    TimeoutError,
+    ConnectionError,
+)
+_PARSE_EXCEPTIONS: tuple[type[Exception], ...] = (
+    PlaywrightError,
+    ValueError,
+    TypeError,
+    AttributeError,
+)
+
+
+class PhilgepsScrapeError(RuntimeError):
+    """Raised when a PhilGEPS scraping operation fails."""
 
 
 def _rate_limit():
@@ -67,26 +90,26 @@ def _retry(max_attempts: int = 2):
     def decorator(fn):
         @wraps(fn)
         def wrapper(*args, **kwargs):
-            last_err: Exception | None = None
+            last_err: BaseException | None = None
             for attempt in range(max_attempts):
                 try:
                     return fn(*args, **kwargs)
-                except Exception as e:
+                except _RETRYABLE_EXCEPTIONS as e:
                     msg = str(e).lower()
                     is_transient = any(p in msg for p in _TRANSIENT_PATTERNS)
                     if not is_transient:
-                        raise  # Programming error or permanent OS error — don't retry
+                        raise PhilgepsScrapeError(str(e)) from e
                     last_err = e
                     _handle_retry(e, attempt, max_attempts)
             assert last_err is not None, "Expected last_err to be set after retry loop"
-            raise last_err
+            raise PhilgepsScrapeError(str(last_err)) from last_err
 
         return wrapper
 
     return decorator
 
 
-def _handle_retry(e: Exception, attempt: int, max_attempts: int):
+def _handle_retry(e: BaseException, attempt: int, max_attempts: int):
     """Handle retry logic: reset browser if dead, sleep, log."""
     msg = str(e).lower()
     # Only reset browser for browser-lifecycle errors, not timeouts
@@ -101,21 +124,21 @@ def _reset_browser():
     """Reset browser state after a crash."""
     global _browser, _context, _pw
     logger.info("Resetting browser after crash...")
-    try:
-        if _context:
+    if _context:
+        try:
             _context.close()
-    except Exception:
-        pass
-    try:
-        if _browser:
+        except _RETRYABLE_EXCEPTIONS:
+            logger.debug("Ignoring browser-context close error during reset", exc_info=True)
+    if _browser:
+        try:
             _browser.close()
-    except Exception:
-        pass
-    try:
-        if _pw:
+        except _RETRYABLE_EXCEPTIONS:
+            logger.debug("Ignoring browser close error during reset", exc_info=True)
+    if _pw:
+        try:
             _pw.stop()
-    except Exception:
-        pass
+        except _RETRYABLE_EXCEPTIONS:
+            logger.debug("Ignoring Playwright stop error during reset", exc_info=True)
     _context = None
     _browser = None
     _pw = None
@@ -131,7 +154,7 @@ def _get_context(headless: bool = True):
             # Probe: create and immediately close a page to verify connection
             _p = _context.new_page()
             _p.close()
-        except Exception:
+        except _RETRYABLE_EXCEPTIONS:
             logger.warning("Stale browser context detected, resetting...")
             _reset_browser()
 
@@ -154,23 +177,23 @@ def _get_context(headless: bool = True):
 def close():
     """Clean up browser resources."""
     global _browser, _context, _pw
-    try:
-        if _context:
+    if _context:
+        try:
             _context.close()
-    except Exception:
-        pass
+        except _RETRYABLE_EXCEPTIONS:
+            logger.debug("Ignoring browser-context close error during cleanup", exc_info=True)
     _context = None
-    try:
-        if _browser:
+    if _browser:
+        try:
             _browser.close()
-    except Exception:
-        pass
+        except _RETRYABLE_EXCEPTIONS:
+            logger.debug("Ignoring browser close error during cleanup", exc_info=True)
     _browser = None
-    try:
-        if _pw:
+    if _pw:
+        try:
             _pw.stop()
-    except Exception:
-        pass
+        except _RETRYABLE_EXCEPTIONS:
+            logger.debug("Ignoring Playwright stop error during cleanup", exc_info=True)
     _pw = None
 
 
@@ -224,7 +247,7 @@ def search(query: str, max_pages: int = 1) -> list[dict]:
                         page.wait_for_load_state("domcontentloaded")
                     else:
                         break
-                except Exception:
+                except _RETRYABLE_EXCEPTIONS:
                     break
 
         return results
@@ -279,7 +302,7 @@ def _parse_search_results(page) -> list[dict]:
                 remainder = full_text[idx + len(link_text) :].strip().lstrip(",").strip()
             else:
                 remainder = ""
-        except Exception:
+        except _PARSE_EXCEPTIONS:
             remainder = ""
         parts = [p.strip() for p in remainder.split(",")] if remainder else []
         category = parts[0] if len(parts) > 0 else ""
@@ -371,7 +394,7 @@ def get_notice_detail(ref_id: str) -> dict:
         try:
             desc_section = page.locator('td:has-text("Description") + td, td:has-text("Item/s") + td').first
             detail["description"] = desc_section.inner_text().strip()[:500]
-        except Exception:
+        except _RETRYABLE_EXCEPTIONS:
             detail["description"] = ""
 
         return detail
@@ -494,7 +517,7 @@ def _parse_award_rows(page, fallback_agency: str = "") -> list[dict]:
                 award["ref_no"] = ref_match.group(1)
             if href:
                 award["url"] = urljoin(getattr(page, "url", ""), href)
-        except Exception:
+        except _PARSE_EXCEPTIONS:
             pass
 
         awards.append(award)
@@ -545,7 +568,7 @@ def _go_to_next_results_page(page) -> bool:
             after = _first_results_row_signature(page)
             if after and after != before:
                 return True
-        except Exception as e:
+        except _RETRYABLE_EXCEPTIONS as e:
             errors.append(f"{selector}: {e}")
 
     if saw_next_control and errors:
@@ -638,7 +661,7 @@ def _select_agency_page(page, page_selector, expected_first_rank: str) -> None:
                 timeout=60000,
             )
             return
-        except Exception as e:
+        except _RETRYABLE_EXCEPTIONS as e:
             last_err = e
             time.sleep(1)
     raise RuntimeError(f"Failed to load agency page starting at rank {expected_first_rank}: {last_err}")

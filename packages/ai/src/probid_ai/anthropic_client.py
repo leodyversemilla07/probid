@@ -143,7 +143,7 @@ class AnthropicClient(BaseAIClient):
             elif msg.role in {"user", "assistant"}:
                 messages.append({"role": msg.role, "content": msg.content})
 
-        payload = {
+        payload: dict[str, Any] = {
             "model": request.model,
             "max_tokens": request.max_tokens or 1024,
             "messages": messages or [{"role": "user", "content": ""}],
@@ -151,7 +151,7 @@ class AnthropicClient(BaseAIClient):
         if system_parts:
             payload["system"] = "\n\n".join(part for part in system_parts if part)
         if request.temperature is not None:
-            payload["temperature"] = int(request.temperature)
+            payload["temperature"] = float(request.temperature)
 
         # Use httplib2 for proper header handling
         h = httplib2.Http()

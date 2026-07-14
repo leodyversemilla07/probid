@@ -7,6 +7,7 @@ Handlers are grouped into categories: explanation, style, artifact, and export a
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 # ── Re-export format aliases ──
@@ -56,8 +57,22 @@ def summary_findings(*lines: str) -> list[dict[str, str]]:
 
 
 def prompt_is(prompt: str, *variants: str) -> bool:
-    """Check if a normalized prompt matches any of the given variants."""
-    return prompt in set(variants)
+    """Check if a prompt matches any variant with lightweight normalization."""
+    normalized_prompt = _normalize_prompt(prompt)
+    for variant in variants:
+        normalized_variant = _normalize_prompt(variant)
+        if not normalized_variant:
+            continue
+        if normalized_prompt == normalized_variant:
+            return True
+        if normalized_prompt.startswith(f"{normalized_variant} "):
+            return True
+    return False
+
+
+def _normalize_prompt(value: str) -> str:
+    normalized = re.sub(r"\s+", " ", (value or "").strip().lower())
+    return normalized.rstrip("?.!")
 
 
 def build_explain_response(
