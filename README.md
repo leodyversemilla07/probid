@@ -4,9 +4,73 @@
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![ty](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ty/main/assets/badge/v0.json)](https://github.com/astral-sh/ty)
 
-Minimal terminal probing agent harness for Philippine public procurement.
+Local-first Philippine public procurement analysis. Probid is migrating from a Python CLI to a Laravel Rust MCP server. The Rust server offers six local cache tools and two live PhilGEPS listing tools. Full notice detail scraping and risk analysis still use the Python implementation.
 
-Minimal tool. Serious purpose.
+## Connect the Rust MCP server
+
+With Rust 1.99+ and a native C/C++ build toolchain, run `cargo build --locked` in the repository root. Configure your MCP client to start the resulting binary **without arguments** over stdio. For clients that use `mcpServers`:
+
+```json
+{
+  "mcpServers": {
+    "probid": {
+      "command": "/absolute/path/to/probid/target/debug/probid"
+    }
+  }
+}
+```
+
+On Windows use a path such as `C:/path/to/probid/target/debug/probid.exe`. Use the full path to avoid launching the Python CLI with the same name.
+
+Call `get_data_status` with `{}` to count notices and awards. The server opens an existing `~/.probid/probid.db` read-only. To use another cache, set `PROBID_CACHE_DIR` in the server environment before launch. An explicit Laravel `DATABASE_URL` takes precedence. A missing database or table yields `null` for unavailable counts; `0` means the table exists but is empty. The tool does not refresh data or assess coverage.
+
+### Explore the cache
+
+| Tool | Example arguments | Result |
+| --- | --- | --- |
+| `get_data_status` | `{}` | Local notice and award counts |
+| `search_notices` | `{"query":"laptop","agency":"DICT","limit":5}` | Matches by reference, title, description or category, newest posted date first |
+| `get_notice` | `{"ref_no":"12905086"}` | Exact reference match, or `{"notice":null}` if not cached |
+| `search_awards` | `{"agency":"DICT","supplier":"ACME"}` | Awards matching both filters, newest award date first |
+| `get_agency` | `{"name":"DICT","limit":5}` | Award statistics, top 10 suppliers by recorded value and recent awards |
+| `get_supplier` | `{"name":"ACME","limit":5}` | Award statistics, up to 100 distinct agency names and recent awards |
+
+Search filters are optional literal substrings. Omit them to browse. If `has_more` is true, narrow the search or raise `limit` (default 20, range 1–100). Use a string for `ref_no` to preserve leading zeros. A missing table produces a tool error rather than an empty search result.
+
+Profiles match name substrings, not verified identities. Check `stats.agency_count` or `stats.supplier_count` before attributing a total to one entity. The profile limit applies only to recent awards; statistics include all matching cached rows. Monetary values are PHP decimal strings. A null total means no non-null amounts were recorded. Award totals are not proof of disbursement.
+
+Use record URLs and `scraped_at` to check sources and freshness. Notice `documents` is an array, or `null` if missing or malformed. None of these tools refreshes the cache.
+
+### Check live PhilGEPS listings
+
+Only these two tools contact [PhilGEPS](https://notices.philgeps.gov.ph/). They use the native Laravel Rust HTTP client, require no browser, and do **not** populate or overwrite the SQLite cache.
+
+| Tool | Example arguments | Result |
+| --- | --- | --- |
+| `search_live_notices` | `{"query":"construction","pages":1}` | Open opportunities, including reference, title, published and closing dates, category and agency when available, and a detail link |
+| `list_live_awards` | `{"pages":2}` | Recent award titles, references, displayed PHP amounts and detail links. The listing does not identify suppliers or agencies. |
+
+The search keyword (1–100 characters) goes to PhilGEPS. Do not include private information. Both tools accept 1–3 pages, defaulting to one. Dates and amounts retain the site's display format. For either tool, check `fetched_at`, `pages_read`, `has_more` and `warning` before interpreting `records`. A later page can fail even when the site advertises another page. In that case, the response keeps earlier results and flags incomplete coverage.
+
+A first-page failure produces a tool error, not an empty dataset. Use `search_notices` or `search_awards` to check the local cache separately. A newly listed record may not have a cached detail or profile.
+
+Use `cargo test --locked` to exercise MCP calls, migrations, and model lookups with isolated SQLite data and fake HTTP responses. Laravel developer commands such as `laravel list` remain available.
+
+### Create a separate SQLite database for development
+
+Skip this step to inspect an existing Python cache. **Do not run migrations on that cache.** To create a new database, set this line in the repository's local `.env` file (use a new filename):
+
+```dotenv
+DATABASE_URL=sqlite://storage/app/probid-dev.sqlite?mode=rwc
+```
+
+From the repository root, run `laravel migrate` or `cargo run --locked -- migrate`. This creates empty `notices` and `awards` tables and their indexes. It does not import or fetch records. Restart the MCP server with the same configuration to see the new counts. Remove the override to resume using the Python cache.
+
+Notices use `ref_no` as a text key. Awards use both `ref_no` and `supplier` so a procurement can have multiple awardees. Amounts use SQLite's REAL affinity for compatibility and Laravel decimal values in Rust. A stored zero alone does not establish a zero price: the Python importer also uses zero for missing amounts.
+
+## Python CLI (migration reference)
+
+The commands and features below refer to the Python application.
 
 - Local-first procurement scrutiny
 - Explainable risk flags (not verdicts)

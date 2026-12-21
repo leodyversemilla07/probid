@@ -7,12 +7,26 @@ This file is the single source of instructions for coding agents working in this
 ## Project overview
 
 - Project: probid
-- Purpose: Provide a minimal terminal probing agent harness for Philippine government procurement with local-first, explainable heuristics
-- Stack: Python, Click CLI, Playwright, Rich, SQLite
+- Purpose: Local-first, explainable analysis of Philippine government procurement
+- Primary scaffold: Laravel Rust, rmcp (stdio), SQLite
+- Migration reference: Python, Click CLI, Playwright, Rich, SQLite
 - Data source: PhilGEPS notices site
 - Legal baseline: RA 12009 + IRR
 
-## Setup commands
+## Rust MCP development
+
+- Use the Laravel Rust conventions from `laravel new probid --rust`. Check the installed framework's version-matched docs before changing framework integration.
+- Keep Laravel boot and migrations in `src/app.rs`, configuration in `src/config/`, MCP registration in `src/routes/mcp.rs`, and tool logic in `src/mcp/`.
+- With no arguments the binary serves MCP on stdio. Reserve stdout for protocol messages, log to stderr, and run tool calls inside a Laravel application scope. Explicit arguments dispatch Laravel developer commands.
+- Use `laravel make:migration` for forward-only schema changes in `database/migrations/`. Only run `laravel migrate` against a dedicated writable SQLite database configured via `DATABASE_URL`. MCP startup never migrates the cache.
+- In `src/models/`, keep notice references as text. Award lookups require both `ref_no` and `supplier`; use Laravel's `db::FromRow` and query builder rather than a single-key model.
+- Build: `cargo build --locked`. Verify: `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`.
+- Smoke test: connect an MCP client to `target/debug/probid` (`.exe` on Windows). List tools, call `get_data_status`, then exercise `search_notices`, `get_notice`, `search_awards`, `get_agency` and `get_supplier` against isolated data. Never migrate the Python cache in place.
+- Only `search_live_notices` and `list_live_awards` contact PhilGEPS. Keep them read-only, cap page counts at three, and report partial coverage explicitly. Use Laravel HTTP fakes in tests.
+- All other tools stay cache-only. Distinguish unavailable tables from no matches. Keep searches bounded (1–100 rows, default 20), preserve source URLs and scrape times, and compute profile statistics before limiting recent awards.
+- Keep the Python tools and tests available as behavioral references until their Rust equivalents are validated. The remaining CLI instructions refer to Python.
+
+## Python setup commands
 
 - Install deps: `uv sync`
 - Install dev tools (ruff, ty): `uv sync --extra dev`
@@ -106,7 +120,8 @@ This file is the single source of instructions for coding agents working in this
 ## Scraping notes (PhilGEPS)
 
 - Site is ASP.NET WebForms.
-- Search input appears after clicking the Search link/postback.
+- Python clicks the Search link/postback. Rust uses its public destination directly in `src/services/philgeps/`. Keep cookies per lookup, submit the latest hidden fields, and follow numbered page links rather than skipping to the next page group.
+- Do not infer the supplier or agency from the recent awards title or substitute a user filter for missing data.
 - Use stable selectors (`#txtKeyword`, `#btnSearch`) after search mode is active.
 - Budget is often on detail pages, not list pages.
 - Favor retry + graceful fallback to cache on scrape failure.

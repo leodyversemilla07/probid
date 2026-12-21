@@ -25,6 +25,17 @@ ENV/
 .DS_Store
 Thumbs.db
 
+# Laravel Rust
+/target/
+/.cargo/config.local.toml
+.env
+.env.*
+!.env.example
+*.sqlite
+*.sqlite-*
+*.db-wal
+*.db-shm
+
 # Project
 *.db
 *.sqlite3

@@ -1,0 +1,31 @@
+[package]
+name = "probid"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+# Keep `app` as the library name when renaming the package.
+[lib]
+name = "app"
+
+[dependencies]
+laravel-rust = { version = "0.4", default-features = false, features = ["database-sqlite"] }
+mimalloc = "0.1"
+# Enable a separate cookie jar per PhilGEPS session on Laravel's reqwest transport.
+reqwest = { version = "0.13", default-features = false, features = ["cookies"] }
+scraper = { version = "0.29", default-features = false }
+rmcp = { version = "3.16", default-features = false, features = ["server", "macros", "transport-io"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+
+[dev-dependencies]
+rmcp = { version = "3.16", default-features = false, features = ["client"] }
+
+# Line tables keep panic and backtrace locations while making builds faster and binaries smaller.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
