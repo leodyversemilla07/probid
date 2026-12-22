@@ -89,7 +89,7 @@ pub async fn run(input: RefreshInput) -> Result<Refreshed, String> {
             return Ok(false);
         }
         if let Some(row) = &notice {
-            // The Python cache uses notice_type for procurement mode. Leave documents untouched.
+            // The legacy cache uses notice_type for procurement mode. Leave documents untouched.
             db::table("notices")
                 .upsert(
                     values! {

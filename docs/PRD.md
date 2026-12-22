@@ -1,3 +1,5 @@
+> Implementation note (2026-12-22): This historical PRD describes the retired Python CLI. The current interface is the Laravel Rust MCP server documented in [`README.md`](../README.md); `probe_procurement` replaces `probid probe`, and connected MCP clients handle conversation, sessions, and export artifacts.
+
 # probid Product Requirements Document
 
 ## 1. Summary

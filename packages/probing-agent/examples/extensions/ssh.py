@@ -1,1 +1,0 @@
-"""Example SSH extension placeholder."""

@@ -380,7 +380,7 @@ struct Cluster<'a> {
 }
 
 // Compare each title to the first title of each active cluster, not to an expanding union.
-// As in the Python detector, the denominator is the smaller unique-token count.
+// As in the retired detector, the denominator is the smaller unique-token count.
 fn cluster<'a>(groups: &mut Vec<Cluster<'a>>, row: &'a Award, tokens: BTreeSet<String>, date: Date, gap: i32) {
     let mut best = None;
     let mut best_fraction = (0, 1);

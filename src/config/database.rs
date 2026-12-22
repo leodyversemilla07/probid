@@ -50,7 +50,7 @@ fn cache_url(env: &Env) -> String {
         .or_else(|| std::env::home_dir().map(|home| home.join(".probid")))
         .map(|dir| dir.join("probid.db"));
 
-    // Never create or migrate the Python cache just to check its status.
+    // Never create or migrate an existing cache just to check its status.
     match file {
         Some(path) if path.is_file() => {
             let path = path.to_string_lossy().replace('%', "%25").replace('?', "%3F");
