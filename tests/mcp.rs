@@ -4,6 +4,9 @@ use rmcp::model::{CallToolRequestParams, CallToolResult};
 use rmcp::{RoleClient, ServiceExt, service::RunningService};
 use serde_json::{Value, json};
 
+#[path = "mcp/pagination.rs"]
+mod pagination;
+
 type Client = RunningService<RoleClient, ()>;
 
 async fn connect(app: Application) -> Client {
@@ -41,6 +44,9 @@ async fn discovery_and_cache_availability(app: Application) -> laravel::Result<(
         "get_data_status",
         "search_live_notices",
         "list_live_awards",
+        "list_live_agencies",
+        "get_live_notice",
+        "get_live_award",
         "search_notices",
         "get_notice",
         "search_awards",
@@ -51,6 +57,13 @@ async fn discovery_and_cache_availability(app: Application) -> laravel::Result<(
         assert_eq!(tool.annotations.as_ref().unwrap().read_only_hint, Some(true));
         assert!(tool.output_schema.is_some());
     }
+    let refresh = tools
+        .iter()
+        .find(|tool| tool.name == "refresh_procurement_data")
+        .unwrap();
+    assert_eq!(refresh.annotations.as_ref().unwrap().read_only_hint, Some(false));
+    assert_eq!(refresh.annotations.as_ref().unwrap().destructive_hint, Some(true));
+    assert!(refresh.output_schema.is_some());
     assert_eq!(
         data(&client, "get_data_status", json!({})).await,
         json!({"notices": null, "awards": null})
@@ -66,6 +79,7 @@ async fn discovery_and_cache_availability(app: Application) -> laravel::Result<(
     for (name, args) in [
         ("search_live_notices", json!({"query":"  "})),
         ("list_live_awards", json!({"pages":4})),
+        ("list_live_agencies", json!({"pages":0})),
         ("get_supplier", json!({"name":"  "})),
         ("get_notice", json!({"ref_no":""})),
         ("search_notices", json!({"limit":0})),
@@ -89,6 +103,7 @@ async fn live_opportunities_post_current_form_state_and_keep_partial_results(app
         <input type="hidden" name="__VIEWSTATE" value="next-state">
         <input type="hidden" name="__EVENTVALIDATION" value="validation">
         <input id="txtKeyword" value="laptops">
+        <div id="pgCtrlDetailedSearch"><span>17&nbsp;opportunities found</span></div>
         <table id="dgSearchResult"><tr class="GridItem">
             <td>1</td><td>15/07/2026</td><td>19/05/2027 10:30 AM</td>
             <td><a href="SplashBidNoticeAbstractUI.aspx?refID=001">Supply &amp; delivery</a>
@@ -106,7 +121,11 @@ async fn live_opportunities_post_current_form_state_and_keep_partial_results(app
     let client = connect(app).await;
     let result = data(&client, "search_live_notices", json!({"query":"laptops","pages":2})).await;
     assert_eq!(result["pages_read"], 1);
-    assert!(result["warning"].as_str().unwrap().contains("page 2"));
+    assert_eq!(result["reported_total"], 17);
+    assert_eq!(result["has_more"], true);
+    let warning = result["warning"].as_str().unwrap();
+    assert!(warning.contains("page 2"));
+    assert!(warning.contains("advertised 17"));
     let notice = &result["records"][0];
     assert_eq!(notice["title"], "Supply & delivery");
     assert_eq!(notice["ref_no"], "001");
@@ -130,6 +149,7 @@ async fn live_awards_retry_once_and_distinguish_awards_for_one_reference(app: Ap
 
     let first = r#"<form action="?list">
         <input type="hidden" name="__VIEWSTATE" value="state">
+        <div id="pgCtrlAwardNoticeSearch"><span>2&nbsp;award notices found</span></div>
         <table id="dgSearchResult"><tr class="GridItem">
             <td>1</td><td><a href="../R4/Award.html?RefID=002&amp;AwardID=1">Test</a></td><td>1,234.50</td>
         </tr></table>
@@ -144,6 +164,8 @@ async fn live_awards_retry_once_and_distinguish_awards_for_one_reference(app: Ap
     let result = data(&client, "list_live_awards", json!({"pages":3})).await;
     http.assert_sent_count(3);
     assert_eq!(result["pages_read"], 2);
+    assert_eq!(result["reported_total"], 2);
+    assert!(result["warning"].is_null());
     assert_eq!(result["has_more"], false);
     assert_eq!(result["records"].as_array().unwrap().len(), 2);
     assert_eq!(result["records"][0]["amount_php"], "1,234.50");
@@ -154,6 +176,176 @@ async fn live_awards_retry_once_and_distinguish_awards_for_one_reference(app: Ap
     );
     assert!(result["records"][0].get("supplier").is_none());
     client.cancel().await.unwrap();
+}
+
+const NOTICE: &str = r#"
+    <span id="lblDisplayReferenceNo">001</span>
+    <span id="lblDisplayTitle">Paper &amp; ink</span>
+    <span id="lblDisplayProcuringEntity">Test Agency</span>
+    <span id="lblDisplayProcureMode">Public Bidding</span>
+    <span id="lblDisplayDatePublish">05/01/2026</span>
+    <span id="lblDisplayCloseDateTime">16/01/2026 10:30 AM</span>
+    <span id="Label34">PHP</span><span id="lblDisplayBudget">1,234.50</span>
+    <span id="lblAbstractText">One<br>Two</span>"#;
+const AWARD: &str = "https://notices.philgeps.gov.ph/GEPSNONPILOT/R4/R3_AwardNotice_AwardAbstract.html?RefID=001&LineItemID=1&OrgID=3&AwardID=7";
+const BASIC: &str = r#"{"d":{"IsSuccessfull":true,"Value":[{"AwardStatus":"Posted"}]}}"#;
+const INFO: &str = r#"{"d":{"IsSuccessfull":true,"Value":[{"RefID":"001","ApprovedBudget":null,"ProcurementMode":"Public Bidding"}]}}"#;
+const ENTITY: &str = r#"{"d":{"IsSuccessfull":true,"Value":[{"OrgName":"Test Agency","Title":"Ink"}]}}"#;
+const CONTRACT: &str =
+    r#"{"d":{"IsSuccessfull":true,"Value":[{"ContractAmount":123.4500,"AwardDate":"21-Jan-2026"}]}}"#;
+const SUPPLIER: &str = r#"{"d":{"IsSuccessfull":true,"Value":[{"OrgName":"Acme"}]}}"#;
+
+#[laravel::test]
+async fn live_details_do_not_write_and_reject_bad_identifiers(app: Application) -> laravel::Result<()> {
+    use laravel::http::client;
+    db::migrate().await?;
+    let http = client::fake().with(
+        "*",
+        client::sequence()
+            .push(NOTICE)
+            .push(BASIC)
+            .push(INFO)
+            .push(ENTITY)
+            .push(CONTRACT)
+            .push(SUPPLIER)
+            .push(NOTICE)
+            .push(BASIC)
+            .push(INFO),
+    );
+    let client = connect(app).await;
+    for (name, args) in [
+        ("get_live_notice", json!({"ref_no":"001&x=2"})),
+        (
+            "get_live_award",
+            json!({"award_url":AWARD.replace("notices.philgeps.gov.ph","example.test")}),
+        ),
+        ("get_live_award", json!({"award_url":format!("{AWARD}&AwardID=8")})),
+        ("refresh_procurement_data", json!({"ref_no":"001"})),
+    ] {
+        assert_eq!(call(&client, name, args).await.is_error, Some(true));
+    }
+    http.assert_sent_count(0);
+    let notice = data(&client, "get_live_notice", json!({"ref_no":"001"})).await;
+    assert_eq!(notice["title"], "Paper & ink");
+    assert_eq!(notice["description"], "One\nTwo");
+    assert_eq!(notice["closing_date"], "2026-01-16");
+    assert_eq!(notice["approved_budget"], "1234.50");
+    assert_eq!(notice["closing_display"], "16/01/2026 10:30 AM");
+    let award = data(&client, "get_live_award", json!({"award_url":AWARD})).await;
+    assert_eq!(award["url"], AWARD);
+    assert_eq!(award["suppliers"], json!(["Acme"]));
+    assert_eq!(award["award_date"], "2026-01-21");
+    assert_eq!(award["award_amount"], "123.4500");
+    assert!(award["approved_budget"].is_null());
+    assert_eq!(
+        call(&client, "get_live_notice", json!({"ref_no":"002"})).await.is_error,
+        Some(true)
+    );
+    assert_eq!(
+        call(
+            &client,
+            "get_live_award",
+            json!({"award_url":AWARD.replace("001","002")})
+        )
+        .await
+        .is_error,
+        Some(true)
+    );
+    http.assert_sent_count(9);
+    assert_eq!(
+        data(&client, "get_data_status", json!({})).await,
+        json!({"notices":0,"awards":0})
+    );
+    client.cancel().await.unwrap();
+    Ok(())
+}
+
+fn writable() -> Application {
+    app::testing::configure()
+        .with_env("PROBID_ALLOW_REFRESH", "true")
+        .create()
+}
+
+#[laravel::test(app = writable)]
+async fn refresh_requires_migrations_and_preserves_documents(app: Application) -> laravel::Result<()> {
+    use laravel::http::client;
+    let http = client::fake().with(
+        "*",
+        client::sequence()
+            .push(NOTICE)
+            .push(BASIC)
+            .push(INFO)
+            .push(ENTITY)
+            .push(CONTRACT)
+            .push(SUPPLIER),
+    );
+    let client = connect(app).await;
+    let args = json!({"ref_no":"001","award_url":AWARD});
+    assert_eq!(
+        call(&client, "refresh_procurement_data", args.clone()).await.is_error,
+        Some(true)
+    );
+    db::migrate().await?;
+    for invalid in [json!({}), json!({"ref_no":"002","award_url":AWARD})] {
+        assert_eq!(
+            call(&client, "refresh_procurement_data", invalid).await.is_error,
+            Some(true)
+        );
+    }
+    http.assert_sent_count(0);
+    db::query!(r#"INSERT INTO notices (ref_no,title,agency,documents,scraped_at) VALUES ('001','Old','Test','["a.pdf"]','old')"#).insert().await?;
+    db::query!("INSERT INTO awards (ref_no,project_title,agency,supplier,scraped_at) VALUES ('001','Other','Test','Other','old')").insert().await?;
+    let result = data(&client, "refresh_procurement_data", args).await;
+    assert_eq!(result["award"]["award_id"], "7");
+    assert_eq!(
+        data(&client, "get_data_status", json!({})).await,
+        json!({"notices":1,"awards":2})
+    );
+    let notice = data(&client, "get_notice", json!({"ref_no":"001"})).await;
+    assert_eq!(notice["notice"]["documents"], json!(["a.pdf"]));
+    assert_eq!(notice["notice"]["title"], "Paper & ink");
+    assert_eq!(notice["notice"]["notice_type"], "Public Bidding");
+    assert_eq!(notice["notice"]["posted_date"], "2026-01-05");
+    let hits = data(&client, "search_awards", json!({"supplier":"Acme"})).await;
+    assert_eq!(hits["awards"][0]["award_amount"], "123.45");
+    assert!(hits["awards"][0]["approved_budget"].is_null());
+    http.assert_sent_count(6);
+    client.cancel().await.unwrap();
+    Ok(())
+}
+
+#[laravel::test(app = writable)]
+async fn refresh_rolls_back_notice_when_award_write_fails(app: Application) -> laravel::Result<()> {
+    use laravel::http::client;
+    db::migrate().await?;
+    db::query!("CREATE TRIGGER reject_award BEFORE INSERT ON awards BEGIN SELECT RAISE(ABORT, 'test failure'); END")
+        .statement()
+        .await?;
+    let http = client::fake().with(
+        "*",
+        client::sequence()
+            .push(NOTICE)
+            .push(BASIC)
+            .push(INFO)
+            .push(ENTITY)
+            .push(CONTRACT)
+            .push(SUPPLIER),
+    );
+    let client = connect(app).await;
+    let result = call(
+        &client,
+        "refresh_procurement_data",
+        json!({"ref_no":"001","award_url":AWARD}),
+    )
+    .await;
+    assert_eq!(result.is_error, Some(true));
+    http.assert_sent_count(6);
+    assert_eq!(
+        data(&client, "get_data_status", json!({})).await,
+        json!({"notices":0,"awards":0})
+    );
+    client.cancel().await.unwrap();
+    Ok(())
 }
 
 #[laravel::test]

@@ -1,7 +1,33 @@
 use std::path::PathBuf;
 
 use laravel::config::database::{ConnectionConfig, Database};
-use laravel::config::{self, Env};
+use laravel::config::{self, Env, Section};
+
+#[derive(Clone, Section)]
+pub(crate) struct Refresh {
+    #[env("PROBID_ALLOW_REFRESH", default = false)]
+    enabled: bool,
+    #[env("DATABASE_URL")]
+    url: Option<String>,
+    #[env("DB_WRITE_URL")]
+    write_override: Option<String>,
+    #[env("DB_READ_HOSTS")]
+    read_override: Option<String>,
+}
+
+impl Refresh {
+    pub fn allowed(&self) -> bool {
+        // Never write through the fallback cache connection or a separate write endpoint.
+        self.enabled
+            && self.write_override.is_none()
+            && self.read_override.is_none()
+            && self.url.as_deref().is_some_and(|url| {
+                url == "sqlite::memory:"
+                    || (url.starts_with("sqlite://")
+                        && (url.ends_with(".sqlite?mode=rw") || url.ends_with(".sqlite?mode=rwc")))
+            })
+    }
+}
 
 #[config::section]
 fn database(env: &Env) -> Database {

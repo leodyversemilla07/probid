@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use reqwest::Url;
 use scraper::{ElementRef, Html, Selector};
 
+use super::AgencyListing;
 use super::client::Postback;
 
 pub(super) fn select(css: &str) -> Selector {
@@ -47,7 +48,9 @@ fn postback(doc: &Html, endpoint: &Url, keyword: &str, target: &str) -> Result<P
     }
     fields.insert("__EVENTTARGET".into(), target.into());
     fields.insert("__EVENTARGUMENT".into(), String::new());
-    fields.insert("txtKeyword".into(), keyword.into());
+    if !keyword.is_empty() {
+        fields.insert("txtKeyword".into(), keyword.into());
+    }
     Ok(Postback {
         url: action.into(),
         fields,
@@ -66,7 +69,150 @@ pub(super) fn search_form(html: &str, endpoint: &Url, keyword: &str) -> Result<P
 
 pub(super) struct Page<T> {
     pub rows: Vec<(String, T)>,
-    pub next: Option<Postback>,
+    pub reported_total: Option<usize>,
+    // A broken pager must not discard the valid records on this page.
+    pub next: Result<Option<Postback>, String>,
+}
+
+fn reported_total(doc: &Html) -> Option<usize> {
+    doc.select(&select(
+        "#pgCtrlDetailedSearch span, #pgCtrlAwardNoticeSearch span, #pgCtrlOpp span",
+    ))
+    .find_map(|node| {
+        let value = text(node);
+        let (number, label) = value.split_once(' ')?;
+        match label {
+            "opportunities found"
+            | "opportunity found"
+            | "award notices found"
+            | "award notice found"
+            | "agencies found"
+            | "agency found" => number.replace(',', "").parse().ok(),
+            _ => None,
+        }
+    })
+}
+
+fn empty_page<T>(
+    doc: &Html,
+    total: Option<usize>,
+    grid_selector: &str,
+    no_matches: &str,
+) -> Result<Option<Page<T>>, String> {
+    let message = doc.select(&select("#lblNoRecords")).next().map(text);
+    let confirmed = message.as_deref().is_some_and(|s| {
+        let label = s.trim_end_matches('.');
+        label.eq_ignore_ascii_case(no_matches) || label.eq_ignore_ascii_case("no records found")
+    });
+    if confirmed && total.is_none_or(|n| n == 0) {
+        return Ok(Some(Page {
+            rows: Vec::new(),
+            reported_total: Some(0),
+            next: Ok(None),
+        }));
+    }
+    // A successful HTTP response can carry just the grid headings, with no
+    // no-results message. Only this recognized incomplete layout is retryable.
+    let grid_rows = select(grid_selector);
+    let mut grid = doc.select(&grid_rows);
+    if message.is_none()
+        && grid
+            .next()
+            .is_some_and(|row| row.value().classes().any(|c| c == "GridHeader"))
+        && grid.next().is_none()
+    {
+        return Ok(None);
+    }
+    Err("Unrecognized PhilGEPS results page.".into())
+}
+
+pub(super) fn agencies(
+    html: &str,
+    endpoint: &Url,
+    page: u8,
+    first_rank: usize,
+) -> Result<Option<Page<AgencyListing>>, String> {
+    let doc = Html::parse_document(html);
+    let mut rows = Vec::new();
+    for row in doc.select(&select(
+        "#dgSearchAgencyResult tr.GridItem, #dgSearchAgencyResult tr.GridAltItem",
+    )) {
+        let cells: Vec<_> = row
+            .child_elements()
+            .filter(|c| c.value().name() == "td")
+            .map(text)
+            .collect();
+        let [rank, name, count] = cells.as_slice() else {
+            return Err("Unexpected PhilGEPS agency columns.".into());
+        };
+        let rank = rank.parse::<usize>().map_err(|_| "Invalid PhilGEPS agency rank.")?;
+        if rank != first_rank + rows.len() {
+            return Err(format!("Unexpected agency rank {rank} on page {page}."));
+        }
+        if name.is_empty() || name.eq_ignore_ascii_case("agency") {
+            return Err("Missing PhilGEPS agency name.".into());
+        }
+        let opportunity_count = count.parse().map_err(|_| "Invalid PhilGEPS opportunity count.")?;
+        rows.push((
+            rank.to_string(),
+            AgencyListing {
+                rank,
+                name: name.clone(),
+                opportunity_count,
+            },
+        ));
+    }
+    let total = reported_total(&doc);
+    if rows.is_empty() {
+        return empty_page(&doc, total, "#dgSearchAgencyResult tr", "no agencies found");
+    }
+    let next = agency_postback(&doc, endpoint, page, first_rank + rows.len());
+    Ok(Some(Page {
+        rows,
+        reported_total: total,
+        next,
+    }))
+}
+
+// Unlike notice links, the directory dropdown posts the first rank of the next page.
+fn agency_postback(doc: &Html, endpoint: &Url, page: u8, next_rank: usize) -> Result<Option<Postback>, String> {
+    let Some(pager) = doc.select(&select("select#pgCtrlOpp_pageDropDownList")).next() else {
+        return Ok(None);
+    };
+    let Some(option) = pager.select(&select("option")).nth(usize::from(page)) else {
+        return Ok(None);
+    };
+    let value = option.attr("value").ok_or("Missing agency page value.")?;
+    if value.parse::<usize>().ok() != Some(next_rank) {
+        return Err("Unexpected first rank in PhilGEPS agency pager.".into());
+    }
+    let target = pager
+        .attr("name")
+        .filter(|name| {
+            matches!(
+                *name,
+                "pgCtrlOpp$pageDropDownList" | "pgCtrlOpp:pageDropDownList" | "pgCtrlOpp_pageDropDownList"
+            )
+        })
+        .ok_or("Unexpected PhilGEPS agency pagination control.")?;
+    let mut post = postback(doc, endpoint, "", target)?;
+    post.fields.insert(target.into(), value.into());
+    Ok(Some(post))
+}
+
+fn next_page(doc: &Html, endpoint: &Url, keyword: &str, page: u8) -> Result<Option<Postback>, String> {
+    // Next advances a group of pages on WebForms, not necessarily the next page.
+    let pager = select(&format!("a[id$='_numberPage_{}']", page + 1));
+    let Some(link) = doc.select(&pager).next() else {
+        return Ok(None);
+    };
+    let target = link
+        .attr("href")
+        .and_then(|s| s.strip_prefix("javascript:__doPostBack('"))
+        .and_then(|s| s.strip_suffix("','')"))
+        .filter(|target| !target.is_empty())
+        .ok_or("Unexpected PhilGEPS pagination control.")?;
+    postback(doc, endpoint, keyword, target).map(Some)
 }
 
 pub(super) fn parse<T>(
@@ -75,7 +221,7 @@ pub(super) fn parse<T>(
     keyword: &str,
     page: u8,
     parse_row: fn(&[ElementRef<'_>], String, String, String) -> Option<T>,
-) -> Result<Page<T>, String> {
+) -> Result<Option<Page<T>>, String> {
     let doc = Html::parse_document(html);
     if !keyword.is_empty()
         && doc
@@ -85,6 +231,11 @@ pub(super) fn parse<T>(
             != Some(keyword)
     {
         return Err("PhilGEPS did not confirm the requested keyword.".into());
+    }
+    if let Some(current) = doc.select(&select("a[id*='_numberPage_'][disabled]")).next()
+        && text(current).parse::<u8>().ok() != Some(page)
+    {
+        return Err(format!("PhilGEPS did not return the requested page {page}."));
     }
     let mut rows = Vec::new();
     let link = select("a[href]");
@@ -110,26 +261,30 @@ pub(super) fn parse<T>(
         if title.is_empty() {
             return Err("Empty PhilGEPS listing title.".into());
         }
-        let item = parse_row(&cells, ref_no, title, url.to_string()).ok_or("Unexpected PhilGEPS listing columns.")?;
-        rows.push((url.into(), item));
-    }
-    if rows.is_empty() && !doc.select(&select("#lblNoRecords")).any(|n| !text(n).is_empty()) {
-        return Err("Unrecognized PhilGEPS results page.".into());
+        // Notice links can vary by highlight/query flags. Awards under one reference
+        // may represent different contracts, so retain their full URLs as keys.
+        let key = if keyword.is_empty() {
+            url.to_string()
+        } else {
+            ref_no.clone()
+        };
+        let item = parse_row(&cells, ref_no, title, url.into()).ok_or("Unexpected PhilGEPS listing columns.")?;
+        rows.push((key, item));
     }
 
-    // Next advances a group of pages on WebForms. Use the numbered link for the very next page.
-    let number = page + 1;
-    let pager = select(&format!("a[id$='_numberPage_{number}'][href]"));
-    let next = if let Some(link) = doc.select(&pager).next() {
-        let target = link
-            .attr("href")
-            .unwrap()
-            .strip_prefix("javascript:__doPostBack('")
-            .and_then(|s| s.strip_suffix("','')"))
-            .ok_or("Unexpected PhilGEPS pagination control.")?;
-        Some(postback(&doc, endpoint, keyword, target)?)
-    } else {
-        None
-    };
-    Ok(Page { rows, next })
+    let total = reported_total(&doc);
+    if rows.is_empty() {
+        let no_matches = if keyword.is_empty() {
+            "no award notices found"
+        } else {
+            "no opportunities found"
+        };
+        return empty_page(&doc, total, "#dgSearchResult tr", no_matches);
+    }
+
+    Ok(Some(Page {
+        rows,
+        reported_total: total,
+        next: next_page(&doc, endpoint, keyword, page),
+    }))
 }

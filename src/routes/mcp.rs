@@ -4,10 +4,12 @@ use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
 use rmcp::{Json, ServerHandler, tool, tool_handler, tool_router};
 
 use crate::mcp::awards::{self, AgencyProfile, AwardResults, AwardSearch, ProfileLookup, SupplierProfile};
-use crate::mcp::live::{self, LiveSearch, RecentAwards};
+use crate::mcp::live::{self, AwardLookup, ListingPages, LiveSearch};
 use crate::mcp::notices::{self, NoticeDetail, NoticeLookup, NoticeResults, NoticeSearch};
+use crate::mcp::refresh::{self, RefreshInput, Refreshed};
 use crate::mcp::tools::{self, DataStatus};
-use crate::services::philgeps::{AwardListing, Listings, Opportunity};
+use crate::services::philgeps::detail::{self, LiveAward, LiveNotice};
+use crate::services::philgeps::{AgencyListing, AwardListing, Listings, Opportunity};
 
 #[derive(Clone)]
 pub struct Server {
@@ -82,9 +84,53 @@ impl Server {
     )]
     async fn list_live_awards(
         &self,
-        Parameters(input): Parameters<RecentAwards>,
+        Parameters(input): Parameters<ListingPages>,
     ) -> Result<Json<Listings<AwardListing>>, String> {
         self.app.scope(async move || live::awards(input).await.map(Json)).await
+    }
+
+    #[tool(
+        description = "List agencies with open PhilGEPS opportunities and their displayed opportunity counts, not award counts. Does not update the cache.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn list_live_agencies(
+        &self,
+        Parameters(input): Parameters<ListingPages>,
+    ) -> Result<Json<Listings<AgencyListing>>, String> {
+        self.app
+            .scope(async move || live::agencies(input).await.map(Json))
+            .await
+    }
+
+    #[tool(
+        description = "Fetch one public PhilGEPS notice by numeric reference. Does not update the cache.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn get_live_notice(&self, Parameters(input): Parameters<NoticeLookup>) -> Result<Json<LiveNotice>, String> {
+        self.app
+            .scope(async move || detail::notice(&input.ref_no).await.map(Json))
+            .await
+    }
+
+    #[tool(
+        description = "Fetch a posted or updated PhilGEPS award using its list_live_awards URL. Amounts apply to the contract, not each supplier. Does not update the cache.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn get_live_award(&self, Parameters(input): Parameters<AwardLookup>) -> Result<Json<LiveAward>, String> {
+        self.app
+            .scope(async move || detail::award(&input.award_url).await.map(Json))
+            .await
+    }
+
+    #[tool(
+        description = "Explicitly fetch and upsert a notice, an award, or both for one reference in the configured writable SQLite cache. Requires PROBID_ALLOW_REFRESH. Never runs migrations.",
+        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = true)
+    )]
+    async fn refresh_procurement_data(
+        &self,
+        Parameters(input): Parameters<RefreshInput>,
+    ) -> Result<Json<Refreshed>, String> {
+        self.app.scope(async move || refresh::run(input).await.map(Json)).await
     }
 
     #[tool(

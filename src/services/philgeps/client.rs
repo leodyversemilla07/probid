@@ -31,14 +31,37 @@ pub(super) struct Postback {
 }
 
 pub(super) async fn fetch(client: &Client, url: &str, post: Option<&Postback>) -> Result<String, String> {
+    fetch_with(client, url, post, |body| Ok(Some(body))).await
+}
+
+// A parser may return None for a transient, header-only listing. Share the transport's
+// two-attempt budget rather than multiplying retries for each kind of failure.
+pub(super) async fn fetch_with<T>(
+    client: &Client,
+    url: &str,
+    post: Option<&Postback>,
+    parse: impl Fn(String) -> Result<Option<T>, String>,
+) -> Result<T, String> {
     for attempt in 0..2 {
         throttle().await;
         let request = match post {
             Some(form) => client.post(&form.url).form(&form.fields),
+            // The public award abstract uses ASP.NET JSON web services.
+            None if url.contains(".asmx/") => client
+                .get(url)
+                .header("Content-Type", "application/json; charset=utf-8"),
             None => client.get(url),
         };
         match request.await {
-            Ok(response) if response.successful() => return Ok(response.text().into_owned()),
+            Ok(response) if response.successful() => match parse(response.text().into_owned())? {
+                Some(value) => return Ok(value),
+                None if attempt == 0 => continue,
+                None => {
+                    return Err(
+                        "PhilGEPS returned only column headings after retrying. No empty result was confirmed.".into(),
+                    );
+                }
+            },
             Ok(response)
                 if attempt == 0
                     && matches!(response.status().as_u16(), 502..=504)

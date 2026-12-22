@@ -1,7 +1,7 @@
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
 
-use crate::services::philgeps::{self, AwardListing, Listings, Opportunity};
+use crate::services::philgeps::{self, AgencyListing, AwardListing, Listings, Opportunity};
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -16,7 +16,14 @@ pub struct LiveSearch {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct RecentAwards {
+pub struct AwardLookup {
+    /// Copy the full public URL from a list_live_awards record.
+    pub award_url: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListingPages {
     /// Maximum public result pages (default 1).
     #[schemars(range(min = 1, max = 3))]
     pages: Option<u8>,
@@ -39,7 +46,11 @@ pub async fn notices(input: LiveSearch) -> Result<Listings<Opportunity>, String>
         .map_err(|error| format!("{error} Use search_notices for cached results."))
 }
 
-pub async fn awards(input: RecentAwards) -> Result<Listings<AwardListing>, String> {
+pub async fn agencies(input: ListingPages) -> Result<Listings<AgencyListing>, String> {
+    philgeps::agencies(page_count(input.pages)?).await
+}
+
+pub async fn awards(input: ListingPages) -> Result<Listings<AwardListing>, String> {
     philgeps::awards(page_count(input.pages)?)
         .await
         .map_err(|error| format!("{error} Use search_awards for cached results."))
