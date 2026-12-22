@@ -1,0 +1,47 @@
+name: Python reference
+
+# Retain the reference suite during migration without requiring Python for Rust-only changes.
+on:
+    push:
+        branches: [main]
+        paths: &python-paths
+            - '.github/workflows/python-reference.yml'
+            - '.python-version'
+            - 'packages/**'
+            - 'pyproject.toml'
+            - 'scripts/**/*.py'
+            - 'uv.lock'
+    pull_request:
+        paths: *python-paths
+
+permissions:
+    contents: read
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+    python:
+        name: Python reference
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v7
+
+            - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+              with:
+                  enable-cache: true
+
+            - name: Install dependencies
+              run: uv sync --locked --extra dev
+
+            - name: Lint and format
+              run: |
+                  uv run --no-sync ruff check packages/
+                  uv run --no-sync ruff format --check packages/
+
+            - name: Typecheck
+              run: uv run --no-sync ty check
+
+            - name: Test
+              run: uv run --no-sync python scripts/run_tests.py

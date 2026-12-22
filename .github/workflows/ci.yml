@@ -1,60 +1,49 @@
+# Adapted from https://github.com/laravel/rust/blob/v0.4.0/.github/workflows/ci.yml
 name: CI
 
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
+    push:
+        branches: [main]
+    pull_request:
+
+permissions:
+    contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+    group: ${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  mcp:
-    name: Rust MCP
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup update stable --no-self-update
-      - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
+    rust:
+        name: Rust MCP
+        runs-on: ubuntu-latest
+        env:
+            CARGO_TERM_COLOR: always
+            CARGO_INCREMENTAL: 0
+            # Keep Cargo's build directory inside the workspace for rust-cache.
+            CARGO_BUILD_BUILD_DIR: '{workspace-root}/target'
+            APP_ENV: testing
+            DATABASE_URL: 'sqlite::memory:'
+            PROBID_ALLOW_REFRESH: 'false'
+        steps:
+            - uses: actions/checkout@v7
 
-  lint:
-    name: Lint & Format
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v4
-        with:
-          enable-cache: true
-      - run: uv sync --extra dev
-      - name: Ruff check
-        run: uv run ruff check packages/
-      - name: Ruff format check
-        run: uv run ruff format --check packages/
+            - uses: dtolnay/rust-toolchain@stable
+              with:
+                  components: rustfmt, clippy
 
-  test:
-    name: Tests
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v4
-        with:
-          enable-cache: true
-      - run: uv sync --extra dev
-      - name: Run tests
-        run: uv run python scripts/run_tests.py
+            - name: Check formatting
+              run: cargo fmt --check
 
-  type-check:
-    name: Type Check
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v4
-        with:
-          enable-cache: true
-      - run: uv sync --extra dev
-      - name: ty check
-        run: uv run ty check
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  cache-on-failure: true
+
+            - name: Lint
+              run: cargo clippy --locked --all-targets -- -D warnings
+
+            - name: Build MCP server
+              run: cargo build --locked --bin probid
+
+            - name: Test
+              run: cargo test --locked
