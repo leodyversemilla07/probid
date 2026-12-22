@@ -12,6 +12,8 @@ mod law;
 mod network;
 #[path = "mcp/pagination.rs"]
 mod pagination;
+#[path = "mcp/probe.rs"]
+mod probe;
 
 type Client = RunningService<RoleClient, ()>;
 
@@ -58,6 +60,7 @@ async fn discovery_and_cache_availability(app: Application) -> laravel::Result<(
         "search_awards",
         "find_repeat_awardees",
         "compare_category_budgets",
+        "probe_procurement",
         "analyze_awards",
         "analyze_notices",
         "analyze_supplier",
@@ -85,6 +88,7 @@ async fn discovery_and_cache_availability(app: Application) -> laravel::Result<(
         "search_awards",
         "find_repeat_awardees",
         "compare_category_budgets",
+        "probe_procurement",
     ] {
         assert_eq!(call(&client, name, json!({})).await.is_error, Some(true));
     }
@@ -113,6 +117,16 @@ async fn discovery_and_cache_availability(app: Application) -> laravel::Result<(
         ("compare_category_budgets", json!({"limit":101})),
         ("compare_category_budgets", json!({"category":"  "})),
         ("compare_category_budgets", json!({"category":"x".repeat(101)})),
+        ("probe_procurement", json!({"query":"  "})),
+        ("probe_procurement", json!({"agency":""})),
+        ("probe_procurement", json!({"query":"x".repeat(101)})),
+        ("probe_procurement", json!({"min_confidence":"critical"})),
+        ("probe_procurement", json!({"max_findings":0})),
+        ("probe_procurement", json!({"max_findings":101})),
+        ("probe_procurement", json!({"repeat_min_count":1})),
+        ("probe_procurement", json!({"split_gap_days":91})),
+        ("probe_procurement", json!({"split_benchmark_php":1_000_000_001})),
+        ("probe_procurement", json!({"unexpected":true})),
         ("analyze_awards", json!({"agency":" "})),
         ("analyze_awards", json!({"agency":"DICT","repeat_min_count":1})),
         ("analyze_awards", json!({"agency":"DICT","split_gap_days":91})),

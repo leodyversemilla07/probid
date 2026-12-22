@@ -1,6 +1,7 @@
 pub mod budgets;
 pub mod network;
 pub mod notices;
+pub mod probe;
 pub mod repeats;
 pub mod supplier;
 

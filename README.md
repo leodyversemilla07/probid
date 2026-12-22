@@ -6,7 +6,7 @@
 
 **Probid is a local-first Model Context Protocol (MCP) server for Philippine public procurement.** Connect it to an MCP client to search [PhilGEPS](https://notices.philgeps.gov.ph/) notices, review awards, and explore the agencies and suppliers behind them. Your client handles the conversation. Probid returns structured records, source links, and coverage limits.
 
-The Laravel Rust server runs over stdio. Twelve tools read a local SQLite cache, five fetch public listings and details from PhilGEPS, and one can refresh selected records when explicitly enabled. Neither a web frontend nor an LLM API key is required. The [Python CLI](#python-cli-migration-reference) remains available as a migration reference.
+The Laravel Rust server runs over stdio. Thirteen tools read a local SQLite cache, five fetch public listings and details from PhilGEPS, and one can refresh selected records when explicitly enabled. Neither a web frontend nor an LLM API key is required. The [Python CLI](#python-cli-migration-reference) remains available as a migration reference.
 
 Probid flags patterns for review, not legal violations. Procurement analysis uses [RA 12009](docs/ra-12009.md) and its [implementing rules](docs/ra-12009-irr.md) as the baseline. Treat RA 9184 assumptions as legacy unless explicitly requested.
 
@@ -64,6 +64,7 @@ Retrieving a prompt returns instructions and two source excerpts. It does not ex
 | `get_supplier_network` | `{"supplier":"ACME"}` | Other suppliers with cached awards at two or more of the same agencies |
 | `find_repeat_awardees` | `{"min_count":3,"limit":10}` | Suppliers ranked by distinct award references across all agencies |
 | `compare_category_budgets` | `{"category":"laptop","threshold_pct":200}` | Category averages, lowest and highest notice budgets, and percentage spreads |
+| `probe_procurement` | `{"query":"laptop","min_confidence":"medium"}` | Consolidated summary, R1–R6 findings, risk map, evidence and limitations across matching cached notices and awards |
 | `analyze_awards` | `{"agency":"DICT","year":2026}` | Repeat suppliers, near-budget awards and possible split-contract clusters for one **exact** agency |
 | `analyze_notices` | `{"agency":"DICT","year":2026}` | Procurement-mode concentration and category budget spreads for one **exact** agency |
 | `analyze_supplier` | `{"supplier":"ACME"}` | Single-agency concentration for one supplier across all cached years |
@@ -127,6 +128,24 @@ Both tools refuse to analyze more than 2,000 matching rows. Like `analyze_awards
 
 - **R7 — sparse data.** Fewer than five award references, fewer than ten known notice modes, or no category with two comparable budgets, depending on the tool.
 - **R8 — ownership data unavailable.** Award and supplier reports explain that the cache has no beneficial ownership fields. This is a limitation of Probid, **not** evidence of a missing disclosure.
+
+### Run a consolidated investigation report
+
+`probe_procurement` combines the scoped cached data into one read-only triage report. It does not fetch live data or refresh the cache. Both filters are optional:
+
+- `query` is a literal, case-insensitive substring (1–100 printable characters). It searches notice title, category, description and reference, and award title, supplier and reference. It does not search notice agency.
+- `agency` is a literal, case-insensitive substring of the agency name in both tables. It can match several similarly named agencies. Omit both filters to scan the whole cache, or narrow the scope before interpreting a report.
+
+Unlike `analyze_awards` and `analyze_notices`, these filters are substrings rather than exact names. In particular, `analyze_supplier` requires an exact supplier name, while `probe_procurement` can include name variants through its substring filters. Percent signs and underscores are matched literally, not as search wildcards. The report refuses a scope with more than 2,000 matching award rows or more than 2,000 matching notice rows instead of computing shares from a truncated sample.
+
+The report contains:
+
+- `scope` — the resolved filters and thresholds. `min_confidence` defaults to `low`; `max_findings` defaults to 5 (range 1–100). The award detectors also accept `repeat_min_count` (default 3, range 2–100), `split_gap_days` (default 30, range 1–90) and `split_benchmark_php` (default 2,000,000, range 1–1,000,000,000).
+- `summary` — `records_scanned`, notice and award counts, distinct award references, `agencies_touched` (distinct known agency names, ignoring case), `amounts_recorded`, `total_known_value_php`, returned `finding_count`, and `data_quality_status` with a note. Status is `constrained` when there are fewer than five awards **and** fewer than ten notices, `limited` when there are fewer than 15 awards **or** fewer than 25 notices, and `adequate` otherwise. Adequate volume does not establish cache completeness.
+- `findings` — R1–R6 leads sorted by severity (`high`, `medium`, `low`) then confidence (`high`, `medium`, `low`), filtered by `min_confidence` and cut to `max_findings`. Each finding carries a summary, confidence, structured evidence, caveat, sampled references and follow-up checks. R1/R6 use distinct references for their thresholds but report `row_count` and recorded totals across all matching rows; duplicate rows can affect totals. R2/R3 operate only on single-award references. R5 returns every qualifying category before the global finding limit is applied.
+- `risk_map` — counts by reason code for the **returned** findings only. `more_findings` is true when confidence-filtered findings were omitted by `max_findings`; raise the limit or narrow `min_confidence` to inspect them.
+- `limitations` — **R7** flags fewer than five award rows or fewer than ten notice rows in scope; **R8** always notes that the cache has no beneficial ownership fields. Like the other Rust analysis tools, R7 and R8 are limitations rather than findings or risk-map entries.
+- `caveat` — a reminder that these are screening indicators from the local cache, not proof of wrongdoing. Check source URLs, `scraped_at` timestamps, coverage gaps and alternative explanations before drawing conclusions.
 
 ### Check live PhilGEPS listings and details
 
@@ -197,7 +216,7 @@ For a smoke test, connect an MCP client to the built binary, list tools, and cal
 - Python’s `network` lookup uses a supplier substring. Rust’s `get_supplier_network` requires an exact name so that similarly named suppliers do not contribute unrelated agencies. It returns `peers` even when the list is empty.
 - `list_live_agencies` replaces the browser-based directory lookup. A single page can be valid without a page selector. For multiple pages, Probid submits the directory form and verifies the returned ranks.
 - Python’s `repeat` and `overprice` map to `find_repeat_awardees` and `compare_category_budgets`, not the agency-scoped R1 and R5 checks. Rust uses distinct references for the repeat minimum instead of counting rows, and treats search wildcards literally.
-- The combined Python `probe` summary has no direct MCP equivalent yet.
+- Python’s `probe` maps to `probe_procurement`. Its optional query and agency filters remain literal case-insensitive substrings, but the Rust report returns `scope` instead of `metadata`, omits `pages_scanned` because it reads the whole matching cache, and uses `_php` monetary field names with decimal values. Reports do not add a `generated_at` timestamp; sampled evidence keeps each row’s `scraped_at`. R2/R3 use single-award references, R6 requires no missing agency rows, and R7/R8 are returned in `limitations` rather than `findings`/`risk_map`.
 
 ### Create a separate SQLite database for development
 

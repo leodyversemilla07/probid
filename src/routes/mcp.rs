@@ -13,6 +13,7 @@ use rmcp::{
 use crate::mcp::analysis::budgets::{self, BudgetReport, BudgetSearch};
 use crate::mcp::analysis::network::{self, SupplierNetwork};
 use crate::mcp::analysis::notices::{self as notice_analysis, NoticeAnalysis, NoticeScope};
+use crate::mcp::analysis::probe::{self, ProbeInput, ProbeReport};
 use crate::mcp::analysis::repeats::{self, RepeatReport, RepeatSearch};
 use crate::mcp::analysis::supplier::{self as supplier_analysis, SupplierAnalysis, SupplierInput};
 use crate::mcp::analysis::{self, Analysis, AnalysisInput};
@@ -36,13 +37,24 @@ impl Server {
     }
 
     async fn cached<T>(&self, table: &str, read: impl AsyncFnOnce() -> laravel::Result<T>) -> Result<Json<T>, String> {
+        self.cached_pair(table, None, read).await
+    }
+
+    async fn cached_pair<T>(
+        &self,
+        first: &str,
+        second: Option<&str>,
+        read: impl AsyncFnOnce() -> laravel::Result<T>,
+    ) -> Result<Json<T>, String> {
         self.app
             .scope(async || {
                 let connection = db::default_connection().map_err(cache_error)?;
-                if !connection.schema().has_table(table).await.map_err(cache_error)? {
-                    return Err(format!(
-                        "The local {table} cache is unavailable. Check get_data_status and the cache path."
-                    ));
+                for table in std::iter::once(first).chain(second) {
+                    if !connection.schema().has_table(table).await.map_err(cache_error)? {
+                        return Err(format!(
+                            "The local {table} cache is unavailable. Check get_data_status and the cache path."
+                        ));
+                    }
                 }
                 read().await.map(Json).map_err(cache_error)
             })
@@ -268,6 +280,18 @@ impl Server {
             budgets::report(category, input.threshold_pct.unwrap_or(200), limit).await
         })
         .await
+    }
+
+    #[tool(
+        description = "Build one consolidated read-only report from scoped cached notices and awards: summary, R1–R6 findings ranked by severity and confidence, risk map, evidence, caveats and R7/R8 limitations. Filters are literal case-insensitive substrings. Does not fetch live data or establish wrongdoing.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn probe_procurement(&self, Parameters(input): Parameters<ProbeInput>) -> Result<Json<ProbeReport>, String> {
+        let scope = input.resolve()?;
+        let Json((awards, notices)) = self
+            .cached_pair("notices", Some("awards"), async || probe::load(&scope).await)
+            .await?;
+        probe::analyze(scope, &awards, &notices).map(Json)
     }
 
     #[tool(
