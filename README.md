@@ -1,58 +1,52 @@
 # probid
 
-[![CI](https://github.com/leodyversemilla07/probid/actions/workflows/ci.yml/badge.svg)](https://github.com/leodyversemilla07/probid/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/leodyversemilla07/probid)](https://github.com/leodyversemilla07/probid/releases)
+[![CI](https://github.com/leodyversemilla07/probid/actions/workflows/ci.yml/badge.svg?style=flat-square)](https://github.com/leodyversemilla07/probid/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/leodyversemilla07/probid?style=flat-square)](https://github.com/leodyversemilla07/probid/releases)
+[![Rust](https://img.shields.io/badge/Rust-1.99%2B-orange?style=flat-square&logo=rust)](https://www.rust-lang.org)
+[![License](https://img.shields.io/github/license/leodyversemilla07/probid?style=flat-square)](LICENSE)
 
 **Probid is a local-first Model Context Protocol (MCP) server for Philippine public procurement.** Connect it to an MCP client to search [PhilGEPS](https://notices.philgeps.gov.ph/) notices, review awards, and explore the agencies and suppliers behind them. Your client handles the conversation. Probid returns structured records, source links, and coverage limits.
 
-The Laravel Rust server runs over stdio. Thirteen tools read a local SQLite cache, five fetch public listings and details from PhilGEPS, and one can refresh selected records when explicitly enabled. Neither a web frontend nor an LLM API key is required. The earlier Python CLI was retired after parity validation; see [migration notes](#migration-notes).
+The Laravel Rust server runs over stdio and needs neither a web frontend nor an LLM API key. It exposes 19 tools: 13 read a local SQLite cache, five fetch public listings and details from PhilGEPS, and one can refresh selected records when explicitly enabled.
 
-Probid flags patterns for review, not legal violations. Procurement analysis uses [RA 12009](docs/ra-12009.md) and its [implementing rules](docs/ra-12009-irr.md) as the baseline. Treat RA 9184 assumptions as legacy unless explicitly requested.
+> [!IMPORTANT]
+> Probid flags patterns for review, not legal violations. Procurement analysis uses [RA 12009](docs/ra-12009.md) and its [implementing rules](docs/ra-12009-irr.md) as the baseline. Treat RA 9184 assumptions as legacy unless explicitly requested.
 
-## Connect the Rust MCP server
+[Quick start](#quick-start) · [MCP tools](#mcp-tools) · [Risk screening](#risk-screening) · [Law resources](#procurement-law-resources) · [Investigation prompts](#investigation-prompts) · [Development](#developing-probid)
 
-Download the archive for your platform from [Releases](https://github.com/leodyversemilla07/probid/releases) and extract `probid` (or `probid.exe` on Windows). No Python or Rust toolchain is required at runtime. Alternatively, with Rust 1.99+ and a native C/C++ build toolchain, run `cargo build --release --locked` in the repository root.
+## Quick start
 
-Configure your MCP client to start the binary **without arguments** over stdio. For clients that use `mcpServers`:
+1. Download the archive for your platform from [Releases](https://github.com/leodyversemilla07/probid/releases) and extract `probid` (or `probid.exe` on Windows). Prebuilt binaries are available for Linux x86_64, Windows x86_64, macOS x86_64, and macOS arm64. No Python or Rust toolchain is required at runtime.
 
-```json
-{
-  "mcpServers": {
-    "probid": {
-      "command": "/absolute/path/to/probid"
-    }
-  }
-}
-```
+   To build from source instead, use Rust 1.99+ and a native C/C++ build toolchain:
 
-On Windows use a path such as `C:/path/to/probid.exe`. Use the full path when another `probid` is on `PATH`.
+   ```bash
+   cargo build --release --locked
+   ```
 
-Call `get_data_status` with `{}` to count notices and awards. The server opens an existing `~/.probid/probid.db` read-only. To use another cache, set `PROBID_CACHE_DIR` in the server environment before launch. An explicit Laravel `DATABASE_URL` takes precedence. A missing database or table yields `null` for unavailable counts; `0` means the table exists but is empty. The tool does not refresh data or assess coverage.
+2. Configure your MCP client to start the binary **without arguments** over stdio. For clients that use `mcpServers`:
 
-### Read procurement law offline
+   ```json
+   {
+     "mcpServers": {
+       "probid": {
+         "command": "/absolute/path/to/probid"
+       }
+     }
+   }
+   ```
 
-Use your MCP client's resource browser (`resources/list`) for the complete Markdown snapshots. For a smaller excerpt, use a section URI with `resources/read`. The server advertises both patterns through `resources/templates/list`.
+   On Windows use a path such as `C:/path/to/probid.exe`. Use the full path when another `probid` is on `PATH`.
 
-| Document | Full resource | Example: section 39 |
-| --- | --- | --- |
-| Republic Act No. 12009 | `probid://law/ra-12009` | `probid://law/ra-12009/section/39` |
-| Implementing Rules and Regulations (IRR) | `probid://law/ra-12009-irr` | `probid://law/ra-12009-irr/section/39` |
+3. Call `get_data_status` with `{}` to count cached notices and awards.
 
-Use an integer from 1 to 117 without leading zeros. To read IRR subsection 39.2, request section 39, which includes its subsections. Each excerpt retains the document title, source URL and retrieval date. These are bundled snapshots, not a live legal database. Verify the original text, amendments and transition rules applicable on the procurement date before relying on an excerpt.
+The server opens an existing `~/.probid/probid.db` read-only. Set `PROBID_CACHE_DIR` in the server environment before launch to use another cache directory; an explicit Laravel `DATABASE_URL` takes precedence. A missing database or table yields `null` for unavailable counts; `0` means the table exists but is empty. The tool does not refresh data or assess coverage.
 
-### Start an investigation with a prompt
+## MCP tools
 
-Choose a prompt in your client (`prompts/list`) and supply an exact name from the cache. For example, send `{"name":"review_contract_splitting","arguments":{"agency":"DICT"}}` to `prompts/get`.
+Tools return structured JSON. Monetary values are PHP decimal strings, and a null total means no non-null amounts were recorded. Source URLs and `scraped_at` timestamps are preserved where available. None of the read tools refreshes the cache.
 
-| Prompt | Required argument | Attached Act and IRR excerpts |
-| --- | --- | --- |
-| `investigate_agency` | `agency` | §26, modes of procurement |
-| `investigate_supplier` | `supplier` | §82, declaration of beneficial ownership |
-| `review_contract_splitting` | `agency` | §39, splitting of government contracts |
-
-Retrieving a prompt returns instructions and two source excerpts. It does not execute tools, contact PhilGEPS or update SQLite. Your client decides whether to run the suggested read-only checks. A name must contain 1–256 characters, cannot be blank and cannot include control characters.
-
-### Explore the cache
+### Cache tools
 
 | Tool | Example arguments | Result |
 | --- | --- | --- |
@@ -72,19 +66,19 @@ Retrieving a prompt returns instructions and two source excerpts. It does not ex
 
 Search filters are optional literal substrings. Omit them to browse. If `has_more` is true, narrow the search or raise `limit` (default 20, range 1–100). Use a string for `ref_no` to preserve leading zeros. A missing table produces a tool error rather than an empty search result.
 
-Profiles match name substrings, not verified identities. Check `stats.agency_count` or `stats.supplier_count` before attributing a total to one entity. The profile limit applies only to recent awards; statistics include all matching cached rows. Monetary values are PHP decimal strings. A null total means no non-null amounts were recorded. Award totals are not proof of disbursement.
+Profiles match name substrings, not verified identities. Check `stats.agency_count` or `stats.supplier_count` before attributing a total to one entity. The profile limit applies only to recent awards; statistics include all matching cached rows. Award totals are not proof of disbursement.
 
 For `get_supplier_network`, copy the **exact supplier name** from an award. The tool ignores outer spaces and ASCII case when comparing supplier and agency names. It skips blank or “Unknown” names and records without references. Across all cached years, `agency_count` counts distinct agencies and `agencies_served` lists up to 100 of them.
 
-The tool ranks up to 20 `peers` by distinct shared agencies, not by number of awards. Check `has_more_peers` for additional matches. Each peer includes paired award references, URLs and scrape times for up to five shared agencies. **This does not show who bid against whom.** Check the original bid records before inferring competition or any relationship between suppliers.
+The network tool ranks up to 20 `peers` by distinct shared agencies, not by number of awards. Check `has_more_peers` for additional matches. Each peer includes paired award references, URLs and scrape times for up to five shared agencies. **This does not show who bid against whom.** Check the original bid records before inferring competition or any relationship between suppliers.
 
-Use record URLs and `scraped_at` to check sources and freshness. Notice `documents` is an array, or `null` if missing or malformed. None of these tools refreshes the cache.
+Use record URLs and `scraped_at` to check sources and freshness. Notice `documents` is an array, or `null` if missing or malformed.
 
-### Compare records across the cache
+### Cache-wide reports
 
 Use these reports to explore **all cached agencies and years** before narrowing an investigation to one agency. Pass `{}` for the defaults. Both tools rank complete groups before applying `limit` (default 20, range 1–100). `has_more` means additional groups qualified. Neither tool measures how complete the cache is.
 
-**Repeat awardees.** `find_repeat_awardees` requires at least `min_count` distinct references per supplier (default 3, range 2–100). It groups names ignoring outer spaces and ASCII case. It skips missing references and blank or “Unknown” supplier names. `agency_count` counts distinct known agencies. A supplier can qualify with awards from just one agency.
+**Repeat awardees.** `find_repeat_awardees` requires at least `min_count` distinct references per supplier (default 3, range 2–100). It groups names ignoring outer spaces and ASCII case, and skips missing references and blank or “Unknown” supplier names. `agency_count` counts distinct known agencies. A supplier can qualify with awards from just one agency.
 
 Compare `award_count` (rows) with `distinct_references`. Name variants on the same reference count once toward the minimum, but `total_value_php` sums all non-null recorded amounts, including possible duplicates. Check `amounts_recorded` and the sample of up to five distinct references before attributing a total. Frequent awards alone do not establish misconduct.
 
@@ -92,63 +86,7 @@ Compare `award_count` (rows) with `distinct_references`. Name variants on the sa
 
 The report shows the average and the two source notices at the extremes. It ranks categories by `(highest − lowest) / lowest × 100` before rounding. `exceeds_threshold` marks spreads **strictly above** `threshold_pct` (default 200); it does not filter the list. A ₱100,000 to ₱300,000 spread is exactly 200%, so it is unmarked here but meets the inclusive agency-level R5 benchmark. These are project budgets, not unit prices. Compare quantities, specifications and dates before drawing conclusions.
 
-### Screen an agency's cached awards
-
-Copy the entire `agency` value from a `search_awards` result. Unlike a profile search, `analyze_awards` does not combine agencies with similar names. It makes no network requests. For example:
-
-```json
-{
-  "agency": "DICT",
-  "year": 2026,
-  "repeat_min_count": 3,
-  "split_gap_days": 30,
-  "split_benchmark_php": 2000000
-}
-```
-
-Only `agency` is required. Omit `year` to include all cached dates. A year filter matches the `YYYY-` prefix and excludes undated awards. The tool refuses scopes over 2,000 rows rather than reporting a share from a truncated sample.
-
-- **R1 — repeat supplier concentration.** A supplier appears on at least `repeat_min_count` distinct references (default 3, range 2–100). Names are trimmed and lowercased, not verified identities. The percentage measures the supplier's share of distinct nonblank references, **not** its share of spending. Several suppliers can appear on one reference, so percentages can sum to more than 100%.
-- **R2 — awards near the approved budget for the contract (ABC).** At least three awards to one named supplier fall between 98.5% and 100% of the recorded ABC, inclusive. This check is independent of `repeat_min_count`. It uses single-award references with positive amounts and budgets. Compare `evidence.reference_count` with `comparable_count` for that supplier. A close match can reflect accurate budgeting.
-- **R3 — possible contract splitting.** At least two single-award references have valid dates, nonblank titles and amounts from 70% inclusive to 100% exclusive of the benchmark. Each title shares at least half the smaller set of distinct, case-insensitive words with the first title. Consecutive dates must be at most `split_gap_days` apart (default 30, range 1–90). The entire cluster may span longer.
-
-The default ₱2,000,000 benchmark is a screening choice, **not a universal legal threshold**. Set `split_benchmark_php` to a whole-peso value from 1 to 1,000,000,000. Check the applicable procurement mode, entity classification and rules for the award date. [RA 12009 IRR §34](docs/ra-12009-irr.md#section-34-small-value-procurement) describes differing small-value limits. [Section 39](docs/ra-12009-irr.md#section-39-prohibition-on-splitting-of-government-contracts) distinguishes prohibited splitting from permissible lots and phases. Titles and amounts alone cannot establish intent.
-
-Check `coverage_note`, `distinct_references` and `split_candidates` before interpreting results. Confidence describes a pattern in the cache: low below five distinct references, medium otherwise. No findings does not establish absence of risk. Each rule returns up to five groups, largest first; `more_findings` indicates omitted groups. Evidence includes up to five source rows and a total across positive amounts in the full group. Missing amounts and legacy zero placeholders do not contribute; the total is null if none are positive.
-
-### Check notice budgets and supplier concentration
-
-`analyze_notices` accepts an exact `agency` from `search_notices` and an optional `year` based on the **posting** date. It checks only that scope, not similarly named agencies or other years.
-
-- **R4 — procurement mode concentration.** With at least ten known modes, a mode accounting for 80% or more of those notices triggers review. Blank and unknown labels do not count toward the denominator. Check `known_mode_count` against `rows_scanned` for missing data.
-- **R5 — category budget spread.** Within each category, the highest positive budget must be at least three times the lowest (a 200% increase). The tool returns up to three categories, largest relative spread first, with both source records. These are whole-project budgets, **not unit prices**. Compare quantities and specifications before interpreting a difference.
-
-`analyze_supplier` takes one exact `supplier` name, ignoring outer spaces and ASCII case. It checks **all** cached agencies and years. **R6** appears only if at least three distinct references belong to one agency and no matching row lacks a known agency. This low-confidence observation does not establish financial dependence. Verify name variants and cache coverage before drawing conclusions.
-
-Both tools refuse to analyze more than 2,000 matching rows. Like `analyze_awards`, they return data limitations separately from findings:
-
-- **R7 — sparse data.** Fewer than five award references, fewer than ten known notice modes, or no category with two comparable budgets, depending on the tool.
-- **R8 — ownership data unavailable.** Award and supplier reports explain that the cache has no beneficial ownership fields. This is a limitation of Probid, **not** evidence of a missing disclosure.
-
-### Run a consolidated investigation report
-
-`probe_procurement` combines the scoped cached data into one read-only triage report. It does not fetch live data or refresh the cache. Both filters are optional:
-
-- `query` is a literal, case-insensitive substring (1–100 printable characters). It searches notice title, category, description and reference, and award title, supplier and reference. It does not search notice agency.
-- `agency` is a literal, case-insensitive substring of the agency name in both tables. It can match several similarly named agencies. Omit both filters to scan the whole cache, or narrow the scope before interpreting a report.
-
-Unlike `analyze_awards` and `analyze_notices`, these filters are substrings rather than exact names. In particular, `analyze_supplier` requires an exact supplier name, while `probe_procurement` can include name variants through its substring filters. Percent signs and underscores are matched literally, not as search wildcards. The report refuses a scope with more than 2,000 matching award rows or more than 2,000 matching notice rows instead of computing shares from a truncated sample.
-
-The report contains:
-
-- `scope` — the resolved filters and thresholds. `min_confidence` defaults to `low`; `max_findings` defaults to 5 (range 1–100). The award detectors also accept `repeat_min_count` (default 3, range 2–100), `split_gap_days` (default 30, range 1–90) and `split_benchmark_php` (default 2,000,000, range 1–1,000,000,000).
-- `summary` — `records_scanned`, notice and award counts, distinct award references, `agencies_touched` (distinct known agency names, ignoring case), `amounts_recorded`, `total_known_value_php`, returned `finding_count`, and `data_quality_status` with a note. Status is `constrained` when there are fewer than five awards **and** fewer than ten notices, `limited` when there are fewer than 15 awards **or** fewer than 25 notices, and `adequate` otherwise. Adequate volume does not establish cache completeness.
-- `findings` — R1–R6 leads sorted by severity (`high`, `medium`, `low`) then confidence (`high`, `medium`, `low`), filtered by `min_confidence` and cut to `max_findings`. Each finding carries a summary, confidence, structured evidence, caveat, sampled references and follow-up checks. R1/R6 use distinct references for their thresholds but report `row_count` and recorded totals across all matching rows; duplicate rows can affect totals. R2/R3 operate only on single-award references. R5 returns every qualifying category before the global finding limit is applied.
-- `risk_map` — counts by reason code for the **returned** findings only. `more_findings` is true when confidence-filtered findings were omitted by `max_findings`; raise the limit or narrow `min_confidence` to inspect them.
-- `limitations` — **R7** flags fewer than five award rows or fewer than ten notice rows in scope; **R8** always notes that the cache has no beneficial ownership fields. Like the other Rust analysis tools, R7 and R8 are limitations rather than findings or risk-map entries.
-- `caveat` — a reminder that these are screening indicators from the local cache, not proof of wrongdoing. Check source URLs, `scraped_at` timestamps, coverage gaps and alternative explanations before drawing conclusions.
-
-### Check live PhilGEPS listings and details
+### Live PhilGEPS tools
 
 These five tools contact [PhilGEPS](https://notices.philgeps.gov.ph/) through the native Laravel Rust HTTP client. They require no browser and do **not** update your cache.
 
@@ -157,8 +95,10 @@ These five tools contact [PhilGEPS](https://notices.philgeps.gov.ph/) through th
 | `search_live_notices` | `{"query":"construction","pages":1}` | Open opportunities, including reference, title, published and closing dates, category and agency when available, and a detail link |
 | `list_live_agencies` | `{"pages":1}` | PhilGEPS “View By Agency” directory: position (`rank`), name and open opportunity count. Position is not a ranking by volume. |
 | `list_live_awards` | `{"pages":2}` | Recent award titles, references, displayed PHP amounts and detail links. The listing does not identify suppliers or agencies. |
+| `get_live_notice` | `{"ref_no":"13129232"}` | Title, agency, budget and currency, description, procurement mode, status, dates and displayed closing time when available |
+| `get_live_award` | `{"award_url":"https://notices.philgeps.gov.ph/GEPSNONPILOT/R4/R3_AwardNotice_AwardAbstract.html?RefID=13233227&LineItemID=1&OrgID=313051&AwardID=6295591"}` | Posted or updated award, procuring agency, named suppliers, contract amount, budget, procurement mode and award date |
 
-The search keyword (1–100 characters) goes to PhilGEPS. Do not include private information. All three listing tools accept 1–3 pages, defaulting to one. Dates and amounts in listings retain the site's display format.
+The search keyword (1–100 characters) goes to PhilGEPS. Do not include private information. All three listing tools accept 1–3 pages, defaulting to one. Dates and amounts in listings retain the site's display format. For details, copy the notice reference or the entire `url` from a recent award record. Detail records include the source URL and `scraped_at`; dates use YYYY-MM-DD, and a missing amount is not zero. An award lookup makes several requests to the site's public JSON services; the contract amount is not a separate payment to each supplier.
 
 Check these fields before interpreting `records`:
 
@@ -168,18 +108,10 @@ Check these fields before interpreting `records`:
 
 A table containing only column headings is not proof of zero matches. Probid retries it once within the same two-attempt budget used for transient HTTP failures. If the first page still fails, the tool returns an error. An explicit no-match message returns an empty list. Use `search_notices` or `search_awards` to check the local cache separately.
 
-For details, pass a notice reference or copy the entire `url` from a recent award record:
-
-| Tool | Example arguments | Result |
-| --- | --- | --- |
-| `get_live_notice` | `{"ref_no":"13129232"}` | Title, agency, budget and currency, description, procurement mode, status, dates and displayed closing time when available |
-| `get_live_award` | `{"award_url":"https://notices.philgeps.gov.ph/GEPSNONPILOT/R4/R3_AwardNotice_AwardAbstract.html?RefID=13233227&LineItemID=1&OrgID=313051&AwardID=6295591"}` | Posted or updated award, procuring agency, named suppliers, contract amount, budget, procurement mode and award date |
-
-Detail records include the source URL and `scraped_at`. Dates use YYYY-MM-DD. A missing amount is not zero. An award lookup makes several requests to the site's public JSON services; the contract amount is not a separate payment to each supplier.
-
 ### Refresh selected records
 
-`refresh_procurement_data` is the only tool that writes to SQLite. It is disabled by default. **Never point it at your existing read-only cache.**
+> [!WARNING]
+> `refresh_procurement_data` is the only tool that writes to SQLite. It is disabled by default. **Never point it at your existing read-only cache.**
 
 1. [Create and migrate a separate database](#create-a-separate-sqlite-database-for-development). Use a `sqlite://` URL ending in `.sqlite?mode=rw` or `.sqlite?mode=rwc`, without separate read or write endpoints.
 2. Start the server with that `DATABASE_URL` and `PROBID_ALLOW_REFRESH=true`.
@@ -187,9 +119,74 @@ Detail records include the source URL and `scraped_at`. Dates use YYYY-MM-DD. A 
 
 The tool returns the fetched records after commit. It does not run migrations or import whole pages. A failed lookup or write leaves both records unchanged. Refresh requires a named agency, a verified PHP currency for notice budgets, and exactly one supplier per award. It rejects a different award URL for an existing reference and supplier. Existing notice documents are preserved. The cache stores procurement mode in the legacy `notice_type` and `bid_type` columns; use live details for status and closing time.
 
+## Risk screening
+
+> [!NOTE]
+> These are screening indicators from the local cache, not proof of wrongdoing. No findings does not establish absence of risk. Check source URLs, `scraped_at` timestamps, coverage gaps and alternative explanations before drawing conclusions.
+
+Reason codes R1–R8 describe the checks. In the Rust MCP server, R1–R6 appear as `findings`; R7 and R8 are returned in `limitations` rather than `findings` or `risk_map`.
+
+| Code | Indicator | Screening rule |
+| --- | --- | --- |
+| R1 | Repeat supplier concentration | A supplier appears on at least `repeat_min_count` distinct references (default 3, range 2–100). The percentage is its share of distinct nonblank references, **not** spending; several suppliers can appear on one reference, so shares can sum above 100%. Names are trimmed and lowercased, not verified identities. |
+| R2 | Awards near the approved budget for the contract (ABC) | At least three awards to one named supplier fall between 98.5% and 100% of the recorded ABC, inclusive. This check is independent of `repeat_min_count` and uses single-award references with positive amounts and budgets. Compare `evidence.reference_count` with `comparable_count` for that supplier. A close match can reflect accurate budgeting. |
+| R3 | Possible contract splitting | At least two single-award references have valid dates, nonblank titles and amounts from 70% inclusive to 100% exclusive of the benchmark. Each title shares at least half the smaller set of distinct, case-insensitive words with the first title. Consecutive dates must be at most `split_gap_days` apart (default 30, range 1–90); the entire cluster may span longer. |
+| R4 | Procurement mode concentration | With at least ten known modes, a mode accounting for 80% or more of those notices triggers review. Blank and unknown labels do not count toward the denominator. Check `known_mode_count` against `rows_scanned` for missing data. |
+| R5 | Category budget spread | Within each category, the highest positive budget must be at least three times the lowest (a 200% increase). The tool returns up to three categories, largest relative spread first, with both source records. These are whole-project budgets, **not unit prices**. Compare quantities and specifications before interpreting a difference. |
+| R6 | Single-agency dependence | `analyze_supplier` checks all cached agencies and years. It appears only if at least three distinct references belong to one agency and no matching row lacks a known agency. This low-confidence observation does not establish financial dependence. Verify name variants and cache coverage before drawing conclusions. |
+| R7 | Sparse data | Fewer than five award references, fewer than ten known notice modes, or no category with two comparable budgets, depending on the tool. |
+| R8 | Ownership data unavailable | The cache has no beneficial ownership fields. This is a limitation of Probid, **not** evidence of a missing disclosure. |
+
+The default ₱2,000,000 splitting benchmark is a screening choice, **not a universal legal threshold**. Set `split_benchmark_php` to a whole-peso value from 1 to 1,000,000,000. Check the applicable procurement mode, entity classification and rules for the award date. [RA 12009 IRR §34](docs/ra-12009-irr.md#section-34-small-value-procurement) describes differing small-value limits. [Section 39](docs/ra-12009-irr.md#section-39-prohibition-on-splitting-of-government-contracts) distinguishes prohibited splitting from permissible lots and phases. Titles and amounts alone cannot establish intent.
+
+`analyze_awards` accepts one exact agency name and an optional `year` matching the `YYYY-` prefix; it excludes undated awards. `analyze_notices` accepts one exact agency name and an optional year based on the **posting** date. `analyze_supplier` takes one exact supplier name, ignoring outer spaces and ASCII case. These tools refuse to analyze more than 2,000 matching rows, and they return data limitations separately from findings.
+
+Confidence describes a pattern in the cache: low below five distinct references, medium otherwise. Each award rule returns up to five groups, largest first; `more_findings` indicates omitted groups. Evidence includes up to five source rows and a total across positive amounts in the full group. Missing amounts and legacy zero placeholders do not contribute; the total is null if none are positive.
+
+### Consolidated investigation report
+
+`probe_procurement` combines the scoped cached data into one read-only triage report. It does not fetch live data or refresh the cache. Both filters are optional:
+
+- `query` is a literal, case-insensitive substring (1–100 printable characters). It searches notice title, category, description and reference, and award title, supplier and reference. It does not search notice agency.
+- `agency` is a literal, case-insensitive substring of the agency name in both tables. It can match several similarly named agencies. Omit both filters to scan the whole cache, or narrow the scope before interpreting a report.
+
+Unlike the agency analyzers, these filters are substrings rather than exact names. In particular, `analyze_supplier` requires an exact supplier name, while `probe_procurement` can include name variants through its substring filters. Percent signs and underscores are matched literally, not as search wildcards. The report refuses a scope with more than 2,000 matching award rows or more than 2,000 matching notice rows instead of computing shares from a truncated sample.
+
+The report contains:
+
+- `scope` — resolved filters and thresholds. `min_confidence` defaults to `low`; `max_findings` defaults to 5 (range 1–100). Award detectors also accept `repeat_min_count` (default 3, range 2–100), `split_gap_days` (default 30, range 1–90) and `split_benchmark_php` (default 2,000,000, range 1–1,000,000,000).
+- `summary` — `records_scanned`, notice and award counts, distinct award references, `agencies_touched` (distinct known agency names, ignoring case), `amounts_recorded`, `total_known_value_php`, returned `finding_count`, and `data_quality_status` with a note. Status is `constrained` when there are fewer than five awards **and** fewer than ten notices, `limited` when there are fewer than 15 awards **or** fewer than 25 notices, and `adequate` otherwise. Adequate volume does not establish cache completeness.
+- `findings` — R1–R6 leads sorted by severity (`high`, `medium`, `low`) then confidence (`high`, `medium`, `low`), filtered by `min_confidence` and cut to `max_findings`. Each finding carries a summary, confidence, structured evidence, caveat, sampled references and follow-up checks. R1/R6 use distinct references for their thresholds but report `row_count` and recorded totals across all matching rows; duplicate rows can affect totals. R2/R3 operate only on single-award references. R5 returns every qualifying category before the global finding limit is applied.
+- `risk_map` — counts by reason code for the **returned** findings only. `more_findings` is true when confidence-filtered findings were omitted by `max_findings`; raise the limit or narrow `min_confidence` to inspect them.
+- `limitations` — **R7** flags fewer than five award rows or fewer than ten notice rows in scope; **R8** always notes that the cache has no beneficial ownership fields. Like the other Rust analysis tools, R7 and R8 are limitations rather than findings or risk-map entries.
+- `caveat` — a reminder that these are screening indicators from the local cache, not proof of wrongdoing. Check source URLs, `scraped_at` timestamps, coverage gaps and alternative explanations before drawing conclusions.
+
+## Procurement law resources
+
+Use your MCP client's resource browser (`resources/list`) for the complete Markdown snapshots. For a smaller excerpt, use a section URI with `resources/read`. The server advertises both patterns through `resources/templates/list`.
+
+| Document | Full resource | Example: section 39 |
+| --- | --- | --- |
+| Republic Act No. 12009 | `probid://law/ra-12009` | `probid://law/ra-12009/section/39` |
+| Implementing Rules and Regulations (IRR) | `probid://law/ra-12009-irr` | `probid://law/ra-12009-irr/section/39` |
+
+Use an integer from 1 to 117 without leading zeros. To read IRR subsection 39.2, request section 39, which includes its subsections. Each excerpt retains the document title, source URL and retrieval date. These are bundled snapshots, not a live legal database. Verify the original text, amendments and transition rules applicable on the procurement date before relying on an excerpt.
+
+## Investigation prompts
+
+Choose a prompt in your client (`prompts/list`) and supply an exact name from the cache. For example, send `{"name":"review_contract_splitting","arguments":{"agency":"DICT"}}` to `prompts/get`.
+
+| Prompt | Required argument | Attached Act and IRR excerpts |
+| --- | --- | --- |
+| `investigate_agency` | `agency` | §26, modes of procurement |
+| `investigate_supplier` | `supplier` | §82, declaration of beneficial ownership |
+| `review_contract_splitting` | `agency` | §39, splitting of government contracts |
+
+Retrieving a prompt returns instructions and two source excerpts. It does not execute tools, contact PhilGEPS or update SQLite. Your client decides whether to run the suggested read-only checks. A name must contain 1–256 characters, cannot be blank and cannot include control characters.
+
 ## Developing Probid
 
-[`AGENTS.md`](AGENTS.md) and the four [project skills](.agents/skills/) are adapted from the [Laravel Rust v0.4.0 scaffold](https://github.com/laravel/rust/tree/v0.4.0) for MCP development, SQLite, testing, and framework upgrades.
+[`AGENTS.md`](AGENTS.md) and the project skills under [`.agents/skills/`](.agents/skills/) are adapted from the [Laravel Rust v0.4.0 scaffold](https://github.com/laravel/rust/tree/v0.4.0) for MCP development, SQLite, testing, and framework upgrades.
 
 | Location | Responsibility |
 | --- | --- |
@@ -238,7 +235,3 @@ DATABASE_URL=sqlite://storage/app/probid-dev.sqlite?mode=rwc
 From the repository root, run `laravel migrate` or `cargo run --locked -- migrate`. This creates empty `notices` and `awards` tables and their indexes. It does not import or fetch records. Restart the MCP server with the same configuration to see the new counts. Remove the override to resume using the existing cache.
 
 Notices use `ref_no` as a text key. Awards use both `ref_no` and `supplier` so a procurement can have multiple awardees. Amounts use SQLite's REAL affinity for compatibility and Laravel decimal values in Rust. A stored zero alone does not establish a zero price: the legacy importer also uses zero for missing amounts.
-
-## License
-
-MIT
