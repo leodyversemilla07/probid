@@ -4,7 +4,7 @@ use rmcp::schemars::{self, JsonSchema};
 use serde::Serialize;
 
 // Laravel's #[model] assumes one key. A single PhilGEPS reference can have multiple suppliers.
-#[derive(Debug, db::FromRow, Serialize, JsonSchema)]
+#[derive(Clone, Debug, db::FromRow, Serialize, JsonSchema)]
 pub struct Award {
     pub ref_no: String,
     pub project_title: String,

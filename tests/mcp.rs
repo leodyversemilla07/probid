@@ -4,6 +4,10 @@ use rmcp::model::{CallToolRequestParams, CallToolResult};
 use rmcp::{RoleClient, ServiceExt, service::RunningService};
 use serde_json::{Value, json};
 
+#[path = "mcp/cache_reports.rs"]
+mod cache_reports;
+#[path = "mcp/network.rs"]
+mod network;
 #[path = "mcp/pagination.rs"]
 mod pagination;
 
@@ -50,6 +54,12 @@ async fn discovery_and_cache_availability(app: Application) -> laravel::Result<(
         "search_notices",
         "get_notice",
         "search_awards",
+        "find_repeat_awardees",
+        "compare_category_budgets",
+        "analyze_awards",
+        "analyze_notices",
+        "analyze_supplier",
+        "get_supplier_network",
         "get_agency",
         "get_supplier",
     ] {
@@ -68,9 +78,18 @@ async fn discovery_and_cache_availability(app: Application) -> laravel::Result<(
         data(&client, "get_data_status", json!({})).await,
         json!({"notices": null, "awards": null})
     );
-    for name in ["search_notices", "search_awards"] {
+    for name in [
+        "search_notices",
+        "search_awards",
+        "find_repeat_awardees",
+        "compare_category_budgets",
+    ] {
         assert_eq!(call(&client, name, json!({})).await.is_error, Some(true));
     }
+    assert_eq!(
+        call(&client, "analyze_awards", json!({"agency":"DICT"})).await.is_error,
+        Some(true)
+    );
     db::migrate().await?;
     assert_eq!(
         data(&client, "search_awards", json!({})).await,
@@ -80,10 +99,26 @@ async fn discovery_and_cache_availability(app: Application) -> laravel::Result<(
         ("search_live_notices", json!({"query":"  "})),
         ("list_live_awards", json!({"pages":4})),
         ("list_live_agencies", json!({"pages":0})),
+        ("get_supplier_network", json!({"supplier":"  "})),
+        ("get_supplier_network", json!({"supplier":"Unknown"})),
         ("get_supplier", json!({"name":"  "})),
         ("get_notice", json!({"ref_no":""})),
         ("search_notices", json!({"limit":0})),
         ("search_awards", json!({"limit":101})),
+        ("find_repeat_awardees", json!({"min_count":1})),
+        ("find_repeat_awardees", json!({"min_count":101})),
+        ("find_repeat_awardees", json!({"limit":0})),
+        ("compare_category_budgets", json!({"limit":101})),
+        ("compare_category_budgets", json!({"category":"  "})),
+        ("compare_category_budgets", json!({"category":"x".repeat(101)})),
+        ("analyze_awards", json!({"agency":" "})),
+        ("analyze_awards", json!({"agency":"DICT","repeat_min_count":1})),
+        ("analyze_awards", json!({"agency":"DICT","split_gap_days":91})),
+        ("analyze_awards", json!({"agency":"DICT","split_benchmark_php":0})),
+        ("analyze_awards", json!({"agency":"DICT","year":99})),
+        ("analyze_notices", json!({"agency":"  "})),
+        ("analyze_notices", json!({"agency":"Test","year":10000})),
+        ("analyze_supplier", json!({"supplier":"  "})),
     ] {
         assert_eq!(call(&client, name, args).await.is_error, Some(true));
     }
@@ -343,6 +378,261 @@ async fn refresh_rolls_back_notice_when_award_write_fails(app: Application) -> l
     assert_eq!(
         data(&client, "get_data_status", json!({})).await,
         json!({"notices":0,"awards":0})
+    );
+    client.cancel().await.unwrap();
+    Ok(())
+}
+
+#[laravel::test]
+async fn award_analysis_uses_distinct_references_and_keeps_source_evidence(app: Application) -> laravel::Result<()> {
+    db::migrate().await?;
+    db::query!(
+        "INSERT INTO awards (ref_no,agency,supplier,project_title,award_date,award_amount,url,scraped_at) VALUES
+         ('001','DICT','Acme','Laptop purchase batch 1','2026-01-01',1400000,'https://example.test/001','2026-04-01'),
+         ('002','DICT',' ACME ','Laptop purchase batch 2','2026-01-31',1999999.75,'https://example.test/002','2026-04-02'),
+         ('003','DICT','acme','Laptop purchase batch 3','2026-02-01',NULL,NULL,'2026-04-03'),
+         ('003','DICT','Other','Laptop purchase batch 3','2026-02-01',1500000,NULL,'2026-04-03'),
+         ('004','DICT','','Laptop purchase','2026-02-02',2000000,NULL,'2026-04-04'),
+         ('005','DICT','Other','Unrelated','2026-02-03',0,NULL,'2026-04-05'),
+         ('006','DICT','Acme','Laptop purchase','2025-12-15',1600000,NULL,'2026-04-06'),
+         ('007','DICT West','Acme','Laptop purchase','2026-01-10',1550000,NULL,'2026-04-07')"
+    ).insert().await?;
+    let client = connect(app).await;
+    let report = data(&client, "analyze_awards", json!({"agency":"DICT","year":2026})).await;
+    assert_eq!(report["rows_scanned"], 6);
+    assert_eq!(report["distinct_references"], 5);
+    assert_eq!(report["unnamed_supplier_rows"], 1);
+    assert_eq!(report["split_candidates"], 2);
+    assert_eq!(report["findings"].as_array().unwrap().len(), 2);
+    let repeat = &report["findings"][0];
+    assert_eq!(repeat["reason_code"], "R1");
+    assert_eq!(repeat["supplier"], "Acme");
+    assert_eq!(
+        repeat["reference_share_pct"]
+            .as_str()
+            .unwrap()
+            .parse::<laravel::numeric::Decimal>()?,
+        60.into()
+    );
+    assert_eq!(repeat["evidence"]["reference_count"], 3);
+    assert_eq!(repeat["evidence"]["positive_amount_count"], 2);
+    assert_eq!(repeat["evidence"]["positive_amount_total_php"], "3399999.75");
+    let split = &report["findings"][1];
+    assert_eq!(split["reason_code"], "R3");
+    assert_eq!(split["confidence"], "medium");
+    assert_eq!(split["first_date"], "2026-01-01");
+    assert_eq!(split["last_date"], "2026-01-31");
+    assert_eq!(split["evidence"]["reference_count"], 2);
+    let first = &split["evidence"]["sample"][0];
+    assert_eq!(first["ref_no"], "001");
+    assert_eq!(first["url"], "https://example.test/001");
+    assert_eq!(first["scraped_at"], "2026-04-01");
+    assert!(split["caveat"].as_str().unwrap().contains("legitimate"));
+    assert!(split["follow_up"].as_str().unwrap().contains("§39"));
+    let narrowed = data(
+        &client,
+        "analyze_awards",
+        json!({"agency":"DICT","year":2026,"split_gap_days":29,"repeat_min_count":4}),
+    )
+    .await;
+    assert_eq!(narrowed["findings"], json!([]));
+    let empty = data(&client, "analyze_awards", json!({"agency":"DIC%"})).await;
+    assert_eq!(empty["rows_scanned"], 0);
+    assert_eq!(empty["findings"], json!([]));
+    assert_eq!(data(&client, "get_data_status", json!({})).await["awards"], 8);
+    client.cancel().await.unwrap();
+    Ok(())
+}
+
+#[laravel::test]
+async fn analysis_rejects_weak_split_evidence_and_preserves_missing_totals(app: Application) -> laravel::Result<()> {
+    db::migrate().await?;
+    db::query!(
+        "INSERT INTO awards (ref_no,agency,supplier,project_title,award_date,award_amount,scraped_at) VALUES
+         ('1','Test','First','Laptop Purchase','2026-01-01',45000,'a'),
+         ('2','Test','Second','Laptop Purchase','2026-02-01',48000,'b'),
+         ('3','Test','Third','Laptop Purchase','2026-02-30',40000,'c'),
+         ('4','Test','Fourth','','2026-01-10',40000,'d'),
+         ('5','Test','Fifth','Office Furniture','2026-01-10',40000,'e'),
+         ('6','Sparse','Vendor','A',NULL,0,'f'),
+         ('7','Sparse','vendor','B',NULL,NULL,'g'),
+         ('8','Sparse','Vendor','C',NULL,NULL,'h')"
+    )
+    .insert()
+    .await?;
+    let client = connect(app).await;
+    let report = data(
+        &client,
+        "analyze_awards",
+        json!({"agency":"Test","split_benchmark_php":50000}),
+    )
+    .await;
+    assert_eq!(report["split_candidates"], 3);
+    assert_eq!(report["findings"], json!([]));
+    let wider = data(
+        &client,
+        "analyze_awards",
+        json!({"agency":"Test","split_benchmark_php":50000,"split_gap_days":31}),
+    )
+    .await;
+    assert_eq!(wider["findings"][0]["reason_code"], "R3");
+    let sparse = data(&client, "analyze_awards", json!({"agency":"Sparse"})).await;
+    assert_eq!(sparse["findings"][0]["confidence"], "low");
+    assert!(sparse["findings"][0]["evidence"]["positive_amount_total_php"].is_null());
+    assert_eq!(sparse["findings"][0]["evidence"]["positive_amount_count"], 0);
+    client.cancel().await.unwrap();
+    Ok(())
+}
+
+#[laravel::test]
+async fn award_analysis_never_uses_a_truncated_denominator(app: Application) -> laravel::Result<()> {
+    db::migrate().await?;
+    db::query!(
+        "WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n < 2001)
+         INSERT INTO awards (ref_no, agency, supplier, project_title, award_date, scraped_at)
+         SELECT n, 'Test', 'Vendor', 'Title', CASE WHEN n <= 10 THEN '2025-01-01' ELSE '2026-01-01' END, 'now' FROM ids"
+    )
+    .insert()
+    .await?;
+    let client = connect(app).await;
+    assert_eq!(
+        call(&client, "analyze_awards", json!({"agency":"Test"})).await.is_error,
+        Some(true)
+    );
+    let report = data(&client, "analyze_awards", json!({"agency":"Test","year":2025})).await;
+    let evidence = &report["findings"][0]["evidence"];
+    assert_eq!(evidence["reference_count"], 10);
+    assert_eq!(evidence["sample"].as_array().unwrap().len(), 5);
+    client.cancel().await.unwrap();
+    Ok(())
+}
+
+#[laravel::test]
+async fn analysis_near_budget_uses_inclusive_bounds_before_rounding(app: Application) -> laravel::Result<()> {
+    db::migrate().await?;
+    db::query!(
+        "INSERT INTO awards (ref_no,agency,supplier,project_title,award_amount,approved_budget,scraped_at) VALUES
+        ('01','Test','Acme','A',985,1000,'now'),
+        ('02','Test','ACME','B',990,1000,'now'),
+        ('03','Test',' acme ','C',1000,1000,'now'),
+        ('04','Test','Acme','D',984.99,1000,'now'),
+        ('05','Test','Acme','E',1000.01,1000,'now'),
+        ('06','Test','Acme','F',1000,0,'now'),
+        ('07','Test','Acme','G',1000,NULL,'now'),
+        ('08','Test','Acme','H',999,1000,'now'),
+        ('08','Test','Other','H',999,1000,'now'),
+        ('09','Test','   ','I',999,1000,'now')"
+    )
+    .insert()
+    .await?;
+    let client = connect(app).await;
+    let report = data(
+        &client,
+        "analyze_awards",
+        json!({"agency":"Test","repeat_min_count":10}),
+    )
+    .await;
+    assert_eq!(report["comparable_budget_count"], 5);
+    assert_eq!(report["findings"].as_array().unwrap().len(), 1);
+    let near = &report["findings"][0];
+    assert_eq!(near["reason_code"], "R2");
+    assert_eq!(near["comparable_count"], 5);
+    assert_eq!(near["evidence"]["reference_count"], 3);
+    assert_eq!(near["evidence"]["positive_amount_total_php"], "2975");
+    assert_eq!(near["average_utilization_pct"], "99.17");
+    assert_eq!(near["evidence"]["sample"][0]["ref_no"], "01");
+    assert_eq!(report["limitations"][0]["reason_code"], "R8");
+    client.cancel().await.unwrap();
+    Ok(())
+}
+
+#[laravel::test]
+async fn analysis_notice_modes_and_spreads_respect_scope_and_nulls(app: Application) -> laravel::Result<()> {
+    db::migrate().await?;
+    db::query!(
+        "INSERT INTO notices (ref_no,title,agency,posted_date,notice_type,category,approved_budget,url,scraped_at) VALUES
+        ('01','A','Town','2026-01-01','Bidding','Paper',100,'https://example.test/01','a'),
+        ('02','B','Town','2026-01-02',' bidding ',' PAPER ',300,'https://example.test/02','b'),
+        ('03','C','Town','2026-01-03','Bidding','Paper',0,'','c'),
+        ('04','D','Town','2026-01-04','Bidding','Paper',NULL,'','d'),
+        ('05','E','Town','2026-01-05','Bidding','Ink',100,'','e'),
+        ('06','F','Town','2026-01-06','Bidding','Ink',299.99,'','f'),
+        ('07','G','Town','2026-01-07','Bidding',NULL,10,'','g'),
+        ('08','H','Town','2026-01-08','Bidding','',5000,'','h'),
+        ('09','I','Town','2026-01-09','Other','',0,'','i'),
+        ('10','J','Town','2026-01-10','Other','',0,'','j'),
+        ('11','K','Town','2026-01-11',' unknown ','',0,'','k'),
+        ('12','L','Town','2026-01-12',NULL,'',0,'','l'),
+        ('13','M','Town','2025-01-01','Other','Paper',9999,'','m'),
+        ('14','N','Town West','2026-01-01','Other','Paper',9999,'','n')"
+    ).insert().await?;
+    let client = connect(app).await;
+    let report = data(&client, "analyze_notices", json!({"agency":"Town","year":2026})).await;
+    assert_eq!(report["rows_scanned"], 12);
+    assert_eq!(report["known_mode_count"], 10);
+    assert_eq!(report["categorized_positive_budget_count"], 4);
+    assert_eq!(report["comparable_categories"], 2);
+    assert_eq!(report["limitations"], json!([]));
+    assert_eq!(report["findings"].as_array().unwrap().len(), 2);
+    let mode = &report["findings"][0];
+    assert_eq!(mode["reason_code"], "R4");
+    assert_eq!(mode["mode_count"], 8);
+    assert_eq!(mode["sample"].as_array().unwrap().len(), 5);
+    let spread = &report["findings"][1];
+    assert_eq!(spread["reason_code"], "R5");
+    assert_eq!(spread["sample_count"], 2);
+    assert_eq!(spread["lowest"]["ref_no"], "01");
+    assert_eq!(spread["highest"]["url"], "https://example.test/02");
+    assert_eq!(spread["highest"]["scraped_at"], "b");
+    let all = data(&client, "analyze_notices", json!({"agency":"Town"})).await;
+    assert_eq!(all["findings"].as_array().unwrap().len(), 1);
+    assert_eq!(all["findings"][0]["reason_code"], "R5");
+    let sparse = data(&client, "analyze_notices", json!({"agency":"Town West"})).await;
+    assert_eq!(sparse["findings"], json!([]));
+    assert_eq!(sparse["limitations"][0]["reason_code"], "R7");
+    client.cancel().await.unwrap();
+    Ok(())
+}
+
+#[laravel::test]
+async fn analysis_supplier_requires_complete_agency_names_across_the_cache(app: Application) -> laravel::Result<()> {
+    db::migrate().await?;
+    db::query!(
+        "INSERT INTO awards (ref_no,agency,supplier,project_title,award_date,scraped_at) VALUES
+        ('01','Town','Acme','A','2026-01-01','a'),
+        ('02','Town','ACME','B','2026-01-02','b'),
+        ('03','Town',' acme ','C','2026-01-03','c'),
+        ('04','Other','Acme Supplies','D','2026-01-04','d')"
+    )
+    .insert()
+    .await?;
+    let client = connect(app).await;
+    let args = json!({"supplier":"Acme"});
+    let report = data(&client, "analyze_supplier", args.clone()).await;
+    assert_eq!(report["rows_scanned"], 3);
+    assert_eq!(report["findings"][0]["reason_code"], "R6");
+    assert_eq!(report["findings"][0]["agency"], "Town");
+    assert_eq!(report["findings"][0]["evidence"]["reference_count"], 3);
+    assert_eq!(report["limitations"][0]["reason_code"], "R7");
+    assert_eq!(report["limitations"][1]["reason_code"], "R8");
+    db::query!(
+        "INSERT INTO awards (ref_no,agency,supplier,project_title,award_date,scraped_at)
+               VALUES ('05','','Acme','Older','2024-01-01','e')"
+    )
+    .insert()
+    .await?;
+    let unknown = data(&client, "analyze_supplier", args.clone()).await;
+    assert_eq!(unknown["missing_agency_rows"], 1);
+    assert_eq!(unknown["findings"], json!([]));
+    db::query!("UPDATE awards SET agency='Other' WHERE ref_no='05'")
+        .update()
+        .await?;
+    let other = data(&client, "analyze_supplier", args).await;
+    assert_eq!(other["known_agencies"], 2);
+    assert_eq!(other["findings"], json!([]));
+    assert_eq!(
+        data(&client, "analyze_supplier", json!({"supplier":"Ac%"})).await["rows_scanned"],
+        0
     );
     client.cancel().await.unwrap();
     Ok(())

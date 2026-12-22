@@ -3,6 +3,12 @@ use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
 use rmcp::{Json, ServerHandler, tool, tool_handler, tool_router};
 
+use crate::mcp::analysis::budgets::{self, BudgetReport, BudgetSearch};
+use crate::mcp::analysis::network::{self, SupplierNetwork};
+use crate::mcp::analysis::notices::{self as notice_analysis, NoticeAnalysis, NoticeScope};
+use crate::mcp::analysis::repeats::{self, RepeatReport, RepeatSearch};
+use crate::mcp::analysis::supplier::{self as supplier_analysis, SupplierAnalysis, SupplierInput};
+use crate::mcp::analysis::{self, Analysis, AnalysisInput};
 use crate::mcp::awards::{self, AgencyProfile, AwardResults, AwardSearch, ProfileLookup, SupplierProfile};
 use crate::mcp::live::{self, AwardLookup, ListingPages, LiveSearch};
 use crate::mcp::notices::{self, NoticeDetail, NoticeLookup, NoticeResults, NoticeSearch};
@@ -168,6 +174,96 @@ impl Server {
         let limit = limit(input.limit)?;
         self.cached("awards", async move || awards::search(input, limit).await)
             .await
+    }
+
+    #[tool(
+        description = "Rank suppliers by distinct award references across all cached agencies and years. Returns recorded amounts and sample sources, not a finding of wrongdoing.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn find_repeat_awardees(
+        &self,
+        Parameters(input): Parameters<RepeatSearch>,
+    ) -> Result<Json<RepeatReport>, String> {
+        let limit = limit(input.limit)?;
+        if !(2..=100).contains(&input.min_count) {
+            return Err("min_count must be between 2 and 100.".into());
+        }
+        self.cached("awards", async || repeats::report(input.min_count, limit).await)
+            .await
+    }
+
+    #[tool(
+        description = "Compare positive notice budgets by category across all cached agencies and years. Returns average, extremes and relative spread. Project budgets are not unit prices or proof of overpricing.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn compare_category_budgets(
+        &self,
+        Parameters(input): Parameters<BudgetSearch>,
+    ) -> Result<Json<BudgetReport>, String> {
+        let limit = limit(input.limit)?;
+        let category = input.category.as_deref().map(str::trim);
+        if category.is_some_and(|s| s.is_empty() || s.chars().count() > 100 || s.contains(char::is_control)) {
+            return Err("Provide 1–100 printable characters for category or omit it.".into());
+        }
+        self.cached("notices", async || {
+            budgets::report(category, input.threshold_pct.unwrap_or(200), limit).await
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Screen cached awards for one exact agency name for repeat suppliers, near-budget awards and possible contract splitting. A benchmark is not a legal limit. Review the evidence and caveats; these are not findings of wrongdoing.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn analyze_awards(&self, Parameters(input): Parameters<AnalysisInput>) -> Result<Json<Analysis>, String> {
+        input.validate()?;
+        let Json(rows) = self.cached("awards", async || analysis::load(&input).await).await?;
+        analysis::analyze(input, &rows).map(Json)
+    }
+
+    #[tool(
+        description = "Screen one exact agency's cached notices for dominant procurement modes and large category budget spreads. Budgets are not unit prices.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn analyze_notices(
+        &self,
+        Parameters(input): Parameters<NoticeScope>,
+    ) -> Result<Json<NoticeAnalysis>, String> {
+        input.validate()?;
+        let Json(rows) = self
+            .cached("notices", async || notice_analysis::load(&input).await)
+            .await?;
+        notice_analysis::analyze(input, &rows).map(Json)
+    }
+
+    #[tool(
+        description = "Check an exact supplier name across all cached awards for single-agency concentration. Not a measure of revenue dependence or wrongdoing.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn analyze_supplier(
+        &self,
+        Parameters(input): Parameters<SupplierInput>,
+    ) -> Result<Json<SupplierAnalysis>, String> {
+        let name = required(&input.supplier)?;
+        let Json(rows) = self
+            .cached("awards", async || supplier_analysis::load(name).await)
+            .await?;
+        supplier_analysis::analyze(name, &rows).map(Json)
+    }
+
+    #[tool(
+        description = "Find up to 20 other suppliers with awards at two or more agencies shared with an exact supplier name. Shared agencies do not prove competition or affiliation.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn get_supplier_network(
+        &self,
+        Parameters(input): Parameters<SupplierInput>,
+    ) -> Result<Json<SupplierNetwork>, String> {
+        let name = required(&input.supplier)?;
+        if name.eq_ignore_ascii_case("unknown") {
+            return Err("Provide a known supplier name.".into());
+        }
+        self.cached("awards", async || network::lookup(name).await).await
     }
 
     #[tool(
