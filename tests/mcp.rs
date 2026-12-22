@@ -6,6 +6,8 @@ use serde_json::{Value, json};
 
 #[path = "mcp/cache_reports.rs"]
 mod cache_reports;
+#[path = "mcp/law.rs"]
+mod law;
 #[path = "mcp/network.rs"]
 mod network;
 #[path = "mcp/pagination.rs"]
